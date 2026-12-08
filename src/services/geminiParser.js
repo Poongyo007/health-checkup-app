@@ -86,7 +86,11 @@ async function decryptPdfToImageParts(file, password, onStatus) {
     canvas.height = 0;
   }
 
-  await pdfDoc.destroy();
+  try {
+    await pdfDoc?.destroy?.();
+  } catch {
+    // 메모리 정리 오류 무시
+  }
   return imageParts;
 }
 
