@@ -37,9 +37,9 @@ function fileToBase64(file) {
   });
 }
 
-// 암호 걸린 PDF를 로컬에서 해제한 뒤 페이지별 JPEG Base64 배열로 변환
-async function decryptPdfToImageParts(file, password, onStatus) {
-  onStatus?.('PDF 비밀번호 확인 및 암호 해제 중...');
+// 암호 걸린 PDF를 로컬에서 해제 (디지털 텍스트 우선 추출, 스캔본만 이미지 변환)
+async function decryptPdfToParts(file, password, onStatus) {
+  onStatus?.('[v2] PDF 비밀번호 확인 및 암호 해제 중...');
   const arrayBuffer = await file.arrayBuffer();
 
   let pdfDoc;
@@ -57,39 +57,91 @@ async function decryptPdfToImageParts(file, password, onStatus) {
   }
 
   const totalPages = pdfDoc.numPages;
-  const maxPages = Math.min(totalPages, 30); // 과도한 페이로드 방지 (최대 30쪽)
-  const imageParts = [];
+  const maxPages = Math.min(totalPages, 30);
+
+  // 1단계: 캔버스 렌더링 없이 텍스트 먼저 추출 (빠르고 WebView 호환 오류 없음)
+  const pageTexts = [];
+  let totalChars = 0;
 
   for (let pageNum = 1; pageNum <= maxPages; pageNum += 1) {
-    onStatus?.(`암호 해제 완료 · 페이지 이미지 변환 중 (${pageNum}/${maxPages})...`);
-    const page = await pdfDoc.getPage(pageNum);
-    const viewport = page.getViewport({ scale: 1.5 });
+    onStatus?.(`[v2] 암호 해제 완료 · 텍스트 추출 중 (${pageNum}/${maxPages})...`);
+    try {
+      const page = await pdfDoc.getPage(pageNum);
+      const textContent = await page.getTextContent();
+      const text = (textContent?.items || [])
+        .map((item) => ('str' in item ? `${item.str}${item.hasEOL ? '\n' : ' '}` : ''))
+        .join('')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
 
-    const canvas = document.createElement('canvas');
-    const context = canvas.getContext('2d');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+      if (text) {
+        pageTexts.push(`[${pageNum}페이지]\n${text}`);
+        totalChars += text.length;
+      }
+    } catch {
+      // 개별 페이지 텍스트 추출 실패 시 건너뜀
+    }
+  }
 
-    await page.render({ canvasContext: context, viewport }).promise;
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-    const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-
-    imageParts.push({
-      inlineData: {
-        mimeType: 'image/jpeg',
-        data: base64,
+  // 텍스트가 300자 이상 추출되면 캔버스 변환 없이 바로 텍스트 전달
+  if (totalChars >= 300) {
+    try {
+      if (typeof pdfDoc?.destroy === 'function') {
+        await pdfDoc.destroy();
+      }
+    } catch {
+      // 메모리 정리 오류 무시
+    }
+    return [
+      {
+        text: `[암호 해제된 건강검진 PDF 전체 텍스트 (${maxPages}쪽)]\n\n${pageTexts.join('\n\n')}`,
       },
-    });
+    ];
+  }
 
-    // 모바일 메모리 절약을 위해 캔버스 즉시 해제
-    canvas.width = 0;
-    canvas.height = 0;
+  // 2단계: 스캔 이미지 PDF(텍스트 부족)인 경우에만 안전하게 JPEG 이미지로 변환
+  const imageParts = [];
+  for (let pageNum = 1; pageNum <= maxPages; pageNum += 1) {
+    onStatus?.(`[v2] 스캔 PDF 감지 · 이미지 변환 중 (${pageNum}/${maxPages})...`);
+    try {
+      const page = await pdfDoc.getPage(pageNum);
+      const viewport = page.getViewport({ scale: 1.4 });
+
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+
+      // pdfjs-dist v5 호환을 위해 canvas와 canvasContext 함께 전달
+      await page.render({ canvas, canvasContext: context, viewport }).promise;
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+
+      imageParts.push({
+        inlineData: {
+          mimeType: 'image/jpeg',
+          data: base64,
+        },
+      });
+
+      canvas.width = 0;
+      canvas.height = 0;
+    } catch (renderErr) {
+      throw new Error(`[이미지 변환 ${pageNum}쪽 오류] ${renderErr?.message || renderErr}`);
+    }
   }
 
   try {
-    await pdfDoc?.destroy?.();
+    if (typeof pdfDoc?.destroy === 'function') {
+      await pdfDoc.destroy();
+    }
   } catch {
     // 메모리 정리 오류 무시
+  }
+
+  if (imageParts.length === 0) {
+    throw new Error('암호 해제된 PDF에서 읽을 수 있는 텍스트나 이미지를 찾지 못했습니다.');
   }
   return imageParts;
 }
@@ -307,11 +359,9 @@ export async function parseCheckupPdf({
 
   let contentParts = [];
   if (password && password.trim()) {
-    // 비밀번호가 입력된 경우 로컬에서 암호 해제 후 페이지별 JPEG 이미지로 변환
-    contentParts = await decryptPdfToImageParts(file, password, onStatus);
+    contentParts = await decryptPdfToParts(file, password, onStatus);
   } else {
-    // 일반 PDF는 기존과 동일하게 원본 Base64로 직접 전송
-    onStatus?.('PDF 파일을 읽는 중...');
+    onStatus?.('[v2] PDF 파일을 읽는 중...');
     const base64Data = await fileToBase64(file);
     contentParts = [
       {
@@ -400,11 +450,11 @@ ${procsText}
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
         if (mIdx === 0 && attempt === 0) {
-          onStatus?.(`${activeModel} 모델로 전체 항목 분석 중...`);
+          onStatus?.(`[v2] ${activeModel} 모델로 전체 항목 분석 중...`);
         } else if (mIdx > 0 && attempt === 0) {
-          onStatus?.(`서버 혼잡으로 대체 모델(${activeModel})로 자동 전환 중...`);
+          onStatus?.(`[v2] 서버 혼잡으로 대체 모델(${activeModel})로 자동 전환 중...`);
         } else {
-          onStatus?.(`${activeModel} 재시도 중 (${attempt}/${maxRetries})...`);
+          onStatus?.(`[v2] ${activeModel} 재시도 중 (${attempt}/${maxRetries})...`);
         }
 
         const response = await ai.models.generateContent({
@@ -437,7 +487,7 @@ ${procsText}
         if (isRetryableError(err) && attempt < maxRetries) {
           const waitMs = RETRY_DELAYS_MS[attempt] || 6000;
           onStatus?.(
-            `${activeModel} 서버 혼잡(503/429) 감지 · ${waitMs / 1000}초 후 자동 재시도 (${attempt + 1}/${maxRetries})...`
+            `[v2] ${activeModel} 서버 혼잡(503/429) 감지 · ${waitMs / 1000}초 후 자동 재시도 (${attempt + 1}/${maxRetries})...`
           );
           await sleep(waitMs);
           continue;
