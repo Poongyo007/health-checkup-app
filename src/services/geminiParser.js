@@ -1,4 +1,9 @@
 import { GoogleGenAI } from '@google/genai';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
+// Vite 번들 및 Capacitor 오프라인 환경에서도 동작하도록 로컬 워커 지정
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const RETRY_DELAYS_MS = [3000, 6000, 12000];
 const EXCLUDED_MODEL_KEYWORDS = [
@@ -30,6 +35,59 @@ function fileToBase64(file) {
     reader.onerror = () => reject(new Error('PDF 파일을 읽는 중 오류가 발생했습니다.'));
     reader.readAsDataURL(file);
   });
+}
+
+// 암호 걸린 PDF를 로컬에서 해제한 뒤 페이지별 JPEG Base64 배열로 변환
+async function decryptPdfToImageParts(file, password, onStatus) {
+  onStatus?.('PDF 비밀번호 확인 및 암호 해제 중...');
+  const arrayBuffer = await file.arrayBuffer();
+
+  let pdfDoc;
+  try {
+    const loadingTask = pdfjsLib.getDocument({
+      data: arrayBuffer,
+      password: password.trim(),
+    });
+    pdfDoc = await loadingTask.promise;
+  } catch (err) {
+    if (err?.name === 'PasswordException') {
+      throw new Error('PDF 비밀번호가 일치하지 않습니다. 비밀번호를 다시 확인해 주세요.');
+    }
+    throw new Error(`PDF 열기 실패: ${err?.message || '파일이 손상되었거나 지원하지 않는 형식입니다.'}`);
+  }
+
+  const totalPages = pdfDoc.numPages;
+  const maxPages = Math.min(totalPages, 30); // 과도한 페이로드 방지 (최대 30쪽)
+  const imageParts = [];
+
+  for (let pageNum = 1; pageNum <= maxPages; pageNum += 1) {
+    onStatus?.(`암호 해제 완료 · 페이지 이미지 변환 중 (${pageNum}/${maxPages})...`);
+    const page = await pdfDoc.getPage(pageNum);
+    const viewport = page.getViewport({ scale: 1.5 });
+
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+
+    await page.render({ canvasContext: context, viewport }).promise;
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+
+    imageParts.push({
+      inlineData: {
+        mimeType: 'image/jpeg',
+        data: base64,
+      },
+    });
+
+    // 모바일 메모리 절약을 위해 캔버스 즉시 해제
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+
+  await pdfDoc.destroy();
+  return imageParts;
 }
 
 // 현재 API 키에서 호출 가능한 최신 Gemini 모델 목록 실시간 조회
@@ -65,7 +123,6 @@ export async function fetchAvailableModels(apiKey) {
         label: m.displayName ? `${m.displayName} (${id})` : id,
       };
     })
-    // 최신 버전·Flash 계열이 상단에 오도록 정렬
     .sort((a, b) => {
       const score = (id) => {
         let s = 0;
@@ -87,7 +144,6 @@ export async function fetchAvailableModels(apiKey) {
   return filtered;
 }
 
-// 재시도 가능한 일시적 오류(503/429/네트워크) 판별
 function isRetryableError(err) {
   const msg = String(err?.message || err || '').toLowerCase();
   return (
@@ -105,7 +161,6 @@ function isRetryableError(err) {
   );
 }
 
-// 모델 미지원(404) 등 다른 모델로 우회 가능한 오류 판별
 function isFallbackTriggerError(err) {
   const msg = String(err?.message || err || '').toLowerCase();
   return (
@@ -116,7 +171,6 @@ function isFallbackTriggerError(err) {
   );
 }
 
-// 기존 DB에 저장된 항목 코드 목록 추출 (병원별 표기 통합용 컨텍스트)
 function buildExistingContext(existingCheckups = []) {
   const metricMap = new Map();
   const procMap = new Map();
@@ -233,6 +287,7 @@ function safeParseJson(rawText) {
 
 export async function parseCheckupPdf({
   file,
+  password = '',
   apiKey,
   model = 'gemini-3.5-flash-lite',
   fallbackModels = [],
@@ -246,16 +301,32 @@ export async function parseCheckupPdf({
     throw new Error('분석할 건강검진 PDF 파일을 선택해 주세요.');
   }
 
-  onStatus?.('PDF 파일을 읽는 중...');
-  const base64Data = await fileToBase64(file);
+  let contentParts = [];
+  if (password && password.trim()) {
+    // 비밀번호가 입력된 경우 로컬에서 암호 해제 후 페이지별 JPEG 이미지로 변환
+    contentParts = await decryptPdfToImageParts(file, password, onStatus);
+  } else {
+    // 일반 PDF는 기존과 동일하게 원본 Base64로 직접 전송
+    onStatus?.('PDF 파일을 읽는 중...');
+    const base64Data = await fileToBase64(file);
+    contentParts = [
+      {
+        inlineData: {
+          mimeType: 'application/pdf',
+          data: base64Data,
+        },
+      },
+    ];
+  }
+
   const { metricsText, procsText } = buildExistingContext(existingCheckups);
 
   const prompt = `
 당신은 대한민국 건강검진 결과지 전문 의료 데이터 구조화 AI입니다.
-첨부된 건강검진 PDF의 **모든 페이지**를 정밀하게 분석하여, 누락되는 검사 항목이 단 하나도 없도록 아래 JSON 구조로 정확히 추출하세요.
+첨부된 건강검진 문서의 **모든 페이지**를 정밀하게 분석하여, 누락되는 검사 항목이 단 하나도 없도록 아래 JSON 구조로 정확히 추출하세요.
 
 [핵심 추출 규칙]
-1. 전수 추출: 신체계측(키, 체중, BMI, 허리둘레, 혈압, 시력, 청력, 안압), 혈액검사(빈혈, 혈당, 당화혈색소, 지질, 간기능, 신장기능, 갑상선, 전해질, 염증수치, 종양표지자, 간염항체 등), 소변검사, 대변검사, 폐기능, 심전도 등 PDF 표에 기재된 **모든 항목**을 빠짐없이 \`metrics\` 배열에 넣으세요.
+1. 전수 추출: 신체계측(키, 체중, BMI, 허리둘레, 혈압, 시력, 청력, 안압), 혈액검사(빈혈, 혈당, 당화혈색소, 지질, 간기능, 신장기능, 갑상선, 전해질, 염증수치, 종양표지자, 간염항체 등), 소변검사, 대변검사, 폐기능, 심전도 등 표에 기재된 **모든 항목**을 빠짐없이 \`metrics\` 배열에 넣으세요.
 2. 영상·내시경 추출: 위내시경, 대장내시경, 상복부·갑상선·경동맥·전립선 초음파, 흉부 X-ray, 저선량 흉부 CT, 뇌 MRI/MRA, 골밀도 등 서술형 소견이 있는 검사는 모두 \`procedures\` 배열에 넣으세요.
 3. 기존 항목 코드 재사용 (매우 중요):
    아래 기존 DB 항목과 동일한 검사라면 병원 표기명이 달라도 반드시 기존 \`code\`와 표준 \`name\`을 그대로 사용하세요. 목록에 없는 새 항목만 일관된 영문 대문자 스네이크 케이스(예: HBA1C, VITAMIN_D, TUMOR_CEA)로 새 \`code\`를 만드세요.
@@ -264,7 +335,7 @@ ${metricsText}
    - 기존 영상·내시경(procedures):
 ${procsText}
 4. 수치/문자 분리:
-   - \`displayValue\`: PDF에 적힌 결과 원문 문자열 (예: "96", "음성(-)", "1.0/1.2", "정상")
+   - \`displayValue\`: 문서에 적힌 결과 원문 문자열 (예: "96", "음성(-)", "1.0/1.2", "정상")
    - \`numericValue\`: 순수 숫자로 그래프를 그릴 수 있으면 숫자(예: 96), 숫자 변환이 불가하면 null
 5. 판정 상태(\`status\`): 반드시 "정상", "주의", "경계", "추적관찰", "이상", "질환의심" 중 가장 적합한 값으로 표기하세요.
 6. 차기 검진 주기(\`intervalYears\`, \`nextDueYear\`):
@@ -285,7 +356,7 @@ ${procsText}
       "category": "카테고리(신체계측/혈당/지질/간기능/신장/혈액/갑상선/종양표지자/요검사/안과/청력 등)",
       "code": "영문_표준_코드",
       "name": "표준 항목명",
-      "rawName": "PDF 원문 항목명",
+      "rawName": "문서 원문 항목명",
       "displayValue": "원문 결과값 문자열",
       "numericValue": 96,
       "unit": "단위(없으면 빈 문자열)",
@@ -312,7 +383,6 @@ ${procsText}
 
   const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
 
-  // 선택 모델 + 대체 가용 모델 큐 구성 (최대 3개 모델까지 순차 시도)
   const candidateModels = Array.from(
     new Set([model, ...fallbackModels].map((m) => String(m || '').trim()).filter(Boolean))
   ).slice(0, 3);
@@ -321,12 +391,12 @@ ${procsText}
 
   for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
     const activeModel = candidateModels[mIdx];
-    const maxRetries = mIdx === 0 ? RETRY_DELAYS_MS.length : 1; // 1차 모델은 최대 3회, 대체 모델은 1회 재시도
+    const maxRetries = mIdx === 0 ? RETRY_DELAYS_MS.length : 1;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
         if (mIdx === 0 && attempt === 0) {
-          onStatus?.(`${activeModel} 모델로 PDF 전체 항목 분석 중...`);
+          onStatus?.(`${activeModel} 모델로 전체 항목 분석 중...`);
         } else if (mIdx > 0 && attempt === 0) {
           onStatus?.(`서버 혼잡으로 대체 모델(${activeModel})로 자동 전환 중...`);
         } else {
@@ -338,15 +408,7 @@ ${procsText}
           contents: [
             {
               role: 'user',
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: 'application/pdf',
-                    data: base64Data,
-                  },
-                },
-                { text: prompt },
-              ],
+              parts: [...contentParts, { text: prompt }],
             },
           ],
           config: {
@@ -368,7 +430,6 @@ ${procsText}
       } catch (err) {
         lastError = err;
 
-        // 일시적 서버 과부하/네트워크 오류면 지수 백오프 대기 후 재시도
         if (isRetryableError(err) && attempt < maxRetries) {
           const waitMs = RETRY_DELAYS_MS[attempt] || 6000;
           onStatus?.(
@@ -378,7 +439,6 @@ ${procsText}
           continue;
         }
 
-        // 다음 대체 모델로 넘길 수 있는 오류라면 내부 루프 종료 후 다음 모델 시도
         if (isFallbackTriggerError(err) && mIdx < candidateModels.length - 1) {
           break;
         }

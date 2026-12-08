@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   FileUp,
   Key,
+  Lock,
   Eye,
   EyeOff,
   Sparkles,
@@ -41,6 +42,8 @@ export default function PdfUploader({ checkups, onSaved }) {
   const [keySavedMsg, setKeySavedMsg] = useState('');
 
   const [selectedFile, setSelectedFile] = useState(null);
+  const [pdfPassword, setPdfPassword] = useState('');
+  const [showPdfPassword, setShowPdfPassword] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [statusText, setStatusText] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -81,7 +84,6 @@ export default function PdfUploader({ checkups, onSaved }) {
     }
   }, [savedModelRow, cachedModelsRow]);
 
-  // 분석 중 경과 시간(초) 표시
   useEffect(() => {
     if (!isAnalyzing) {
       setElapsedSec(0);
@@ -136,6 +138,7 @@ export default function PdfUploader({ checkups, onSaved }) {
     setErrorMsg('');
     setDraft(null);
     setUsedModelName('');
+    setPdfPassword('');
     if (!file) {
       setSelectedFile(null);
       return;
@@ -173,7 +176,6 @@ export default function PdfUploader({ checkups, onSaved }) {
     setStatusText('분석 준비 중...');
 
     try {
-      // 자동 전환이 켜져 있고 아직 목록을 한 번도 안 불러왔다면 실시간 조회 시도
       let modelPool = availableModels;
       if (autoFallback && modelPool.length <= 1) {
         try {
@@ -195,6 +197,7 @@ export default function PdfUploader({ checkups, onSaved }) {
 
       const { checkup, usedModel } = await parseCheckupPdf({
         file: selectedFile,
+        password: pdfPassword,
         apiKey: activeKey,
         model: resolvedModel,
         fallbackModels,
@@ -212,7 +215,6 @@ export default function PdfUploader({ checkups, onSaved }) {
     }
   };
 
-  // 검수 화면에서 메타 정보 수정
   const updateDraftMeta = (field, value) => {
     setDraft((prev) => {
       if (!prev) return prev;
@@ -249,6 +251,7 @@ export default function PdfUploader({ checkups, onSaved }) {
     setDraft(null);
     setUsedModelName('');
     setSelectedFile(null);
+    setPdfPassword('');
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (onSaved) onSaved();
   };
@@ -418,11 +421,35 @@ export default function PdfUploader({ checkups, onSaved }) {
           ) : (
             <div className="space-y-1">
               <FileUp className="w-7 h-7 text-slate-400 mx-auto"/>
-              <p className="text-sm font-semibold text-slate-700">암호 해제된 건강검진 PDF 선택</p>
-              <p className="text-xs text-slate-400">모든 페이지의 수치·내시경·초음파 항목 자동 추출</p>
+              <p className="text-sm font-semibold text-slate-700">건강검진 PDF 파일 선택</p>
+              <p className="text-xs text-slate-400">일반 PDF 및 비밀번호가 걸린 PDF 모두 지원</p>
             </div>
           )}
         </label>
+
+        {/* 암호 걸린 PDF 비밀번호 입력 옵션 */}
+        <div className="space-y-1">
+          <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+            <Lock className="w-3.5 h-3.5 text-slate-400"/>
+            PDF 비밀번호 <span className="font-normal text-slate-400">(암호 걸린 파일만 입력)</span>
+          </label>
+          <div className="relative">
+            <input
+              type={showPdfPassword ? 'text' : 'password'}
+              value={pdfPassword}
+              onChange={(e) => setPdfPassword(e.target.value)}
+              placeholder="비번이 없으면 비워두세요 (예: 생년월일 6자리)"
+              className="w-full pr-10 pl-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-blue-500"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPdfPassword((v) => !v)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+            >
+              {showPdfPassword ? <EyeOff className="w-4 h-4"/> : <Eye className="w-4 h-4"/>}
+            </button>
+          </div>
+        </div>
 
         <button
           onClick={handleAnalyze}
@@ -473,7 +500,6 @@ export default function PdfUploader({ checkups, onSaved }) {
             </span>
           </div>
 
-          {/* 메타 정보 수정 가능 폼 */}
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div>
               <label className="text-slate-500 block mb-1">검진 연도</label>
@@ -513,7 +539,6 @@ export default function PdfUploader({ checkups, onSaved }) {
             </div>
           </div>
 
-          {/* 추출된 내시경·영상 미리보기 */}
           {draft.procedures.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-xs font-bold text-slate-600">
@@ -543,7 +568,6 @@ export default function PdfUploader({ checkups, onSaved }) {
             </div>
           )}
 
-          {/* 추출된 수치 항목 미리보기 */}
           <div className="space-y-1.5">
             <div className="text-xs font-bold text-slate-600">
               수치·정성 항목 ({draft.metrics.length}개)
