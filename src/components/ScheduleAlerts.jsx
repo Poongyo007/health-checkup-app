@@ -1,238 +1,567 @@
-import { useState } from 'react';
-import { CalendarClock, AlertTriangle, CheckCircle2, Clock, Edit3, Check, X, Activity } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  Bell,
+  Calendar,
+  User,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Edit3,
+  Save,
+  Minus,
+  Plus,
+  FilePlus,
+} from 'lucide-react';
 import { db } from '../db/database';
 
-export default function ScheduleAlerts({ checkups, onNavigate }) {
-  const [editingCode, setEditingCode] = useState(null);
-  const [editInterval, setEditInterval] = useState(1);
+// 나이·성별·소견 기반 권장 주기 계산 엔진 (대한민국 건강검진 일반 기준)
+function getRecommendedGuideline(proc, age, gender) {
+  const name = String(proc?.name || '').toLowerCase();
+  const code = String(proc?.code || '').toLowerCase();
+  const finding = String(proc?.finding || '').toLowerCase();
+  const recText = String(proc?.recommendation || '').toLowerCase();
+  const text = `${name} ${code}`;
+  const clinical = `${finding} ${recText}`;
 
-  const currentYear = new Date().getFullYear();
-  const nextYear = currentYear + 1;
+  const genderLabel = gender === 'female' ? '여성' : '남성';
+  const ageLabel = age !== null ? `만 ${age}세 ${genderLabel}` : `${genderLabel} 기본`;
+  const hasAge = age !== null;
 
-  if (checkups.length === 0) {
-    return (
-      <div className="bg-white rounded-2xl p-6 border border-slate-200 text-center space-y-2">
-        <CalendarClock className="w-10 h-10 text-slate-300 mx-auto" />
-        <p className="text-sm font-semibold text-slate-700">등록된 건강검진 기록이 없습니다.</p>
-        <p className="text-xs text-slate-500">
-          상단 <strong>[샘플넣기]</strong>로 테스트하거나 <strong>PDF추가</strong> 탭에서 결과를 등록하세요.
-        </p>
-      </div>
-    );
+  // 1. 위내시경
+  if (text.includes('위내시경') || text.includes('위장') || text.includes('gastro')) {
+    if (clinical.includes('추적') || clinical.includes('궤양') || clinical.includes('장상피')) {
+      return { years: 1, reason: `${ageLabel} · 소견 추적관찰 권장` };
+    }
+    if (!hasAge || age >= 40) {
+      return { years: 2, reason: `${ageLabel} · 국가암검진 기준(만 40세↑)` };
+    }
+    return { years: 3, reason: `${ageLabel} · 40세 미만 일반 권장` };
   }
 
-  // 1. 최신 검진 기준 주의/이상 항목 요약
-  const latestCheckup = checkups[0];
-  const abnormalMetrics = (latestCheckup.metrics || []).filter((m) => m.status && m.status !== '정상');
+  // 2. 대장내시경
+  if (text.includes('대장') || text.includes('colon')) {
+    if (clinical.includes('용종') || clinical.includes('선종') || clinical.includes('절제')) {
+      return { years: 3, reason: `${ageLabel} · 용종·선종 추적 권장` };
+    }
+    if (!hasAge || age >= 45) {
+      return { years: 5, reason: `${ageLabel} · 정상 소견 표준 주기` };
+    }
+    return { years: 5, reason: `${ageLabel} · 무증상 정상 기준` };
+  }
 
-  // 2. 모든 연도의 내시경·영상 항목 중 항목(code)별 가장 최근 기록만 집계
-  const latestProcedureMap = new Map();
-  // checkups는 최신 연도순 정렬되어 있으므로 먼저 나오는 항목이 가장 최신 기록
-  for (const checkup of checkups) {
-    for (const proc of checkup.procedures || []) {
-      const key = proc.code || proc.name;
-      if (!latestProcedureMap.has(key)) {
-        const lastYear = checkup.meta?.year || currentYear;
-        const interval = Number(proc.intervalYears) || 1;
-        const dueYear = Number(proc.nextDueYear) || lastYear + interval;
-        latestProcedureMap.set(key, {
-          ...proc,
-          key,
-          lastYear,
-          lastDate: checkup.meta?.date,
-          checkupId: checkup.id,
-          intervalYears: interval,
-          nextDueYear: dueYear,
-        });
+  // 3. 상복부·간 초음파
+  if (text.includes('복부') || text.includes('간초음파') || text.includes('abdomen') || text.includes('liver')) {
+    if (!hasAge || age >= 40 || clinical.includes('지방간') || clinical.includes('낭종') || clinical.includes('담석') || clinical.includes('결절')) {
+      return { years: 1, reason: `${ageLabel} · 정기 추적 권장` };
+    }
+    return { years: 2, reason: `${ageLabel} · 40세 미만 정상 기준` };
+  }
+
+  // 4. 경동맥 초음파
+  if (text.includes('경동맥') || text.includes('carotid')) {
+    if (clinical.includes('협착') || clinical.includes('플라크') || clinical.includes('동맥경화') || (hasAge && age >= 50)) {
+      return { years: 1, reason: `${ageLabel} · 혈관 집중 관리 권장` };
+    }
+    if (!hasAge || age >= 40) {
+      return { years: 2, reason: `${ageLabel} · 40대 혈관 예방 권장` };
+    }
+    return { years: 3, reason: `${ageLabel} · 40세 미만 기본 기준` };
+  }
+
+  // 5. 갑상선 초음파
+  if (text.includes('갑상선') || text.includes('thyroid')) {
+    if (clinical.includes('결절') || clinical.includes('낭종') || clinical.includes('추적')) {
+      return { years: 1, reason: `${ageLabel} · 결절·낭종 추적 권장` };
+    }
+    return { years: 2, reason: `${ageLabel} · 일반 정기 권장` };
+  }
+
+  // 6. 전립선 초음파
+  if (text.includes('전립선') || text.includes('prostate')) {
+    if (gender === 'female') {
+      return { years: null, reason: '남성 전용 검진 항목' };
+    }
+    if (!hasAge || age >= 50 || clinical.includes('비대')) {
+      return { years: 1, reason: `${ageLabel} · 50세↑ 매년 관리 권장` };
+    }
+    return { years: 2, reason: `${ageLabel} · 40대 이하 예방 권장` };
+  }
+
+  // 7. 유방 촬영·초음파
+  if (text.includes('유방') || text.includes('mammo') || text.includes('breast')) {
+    if (gender === 'male') {
+      return { years: null, reason: '여성 전용 검진 항목' };
+    }
+    if (clinical.includes('결절') || clinical.includes('낭종') || clinical.includes('치밀')) {
+      return { years: 1, reason: `${ageLabel} · 유소견·치밀유방 추적` };
+    }
+    return { years: 2, reason: `${ageLabel} · 국가암검진 기준(만 40세↑)` };
+  }
+
+  // 8. 자궁경부암·부인과 초음파
+  if (text.includes('자궁') || text.includes('난소') || text.includes('부인과') || text.includes('cervic') || text.includes('pelvic')) {
+    if (gender === 'male') {
+      return { years: null, reason: '여성 전용 검진 항목' };
+    }
+    return { years: 2, reason: `${ageLabel} · 국가암검진 기준(만 20세↑)` };
+  }
+
+  // 9. 저선량 흉부 CT
+  if (text.includes('흉부 ct') || text.includes('흉부ct') || text.includes('폐 ct') || text.includes('chest_ct') || text.includes('chest ct')) {
+    if (clinical.includes('결절') || clinical.includes('추적')) {
+      return { years: 1, reason: `${ageLabel} · 폐결절 추적 권장` };
+    }
+    if (!hasAge || age >= 40) {
+      return { years: 2, reason: `${ageLabel} · 40세↑ 정기 권장` };
+    }
+    return { years: 3, reason: `${ageLabel} · 40세 미만 기준` };
+  }
+
+  // 10. 뇌 MRI / MRA / 뇌 CT
+  if (text.includes('뇌') || text.includes('brain') || text.includes('mra') || text.includes('mri')) {
+    if (clinical.includes('동맥류') || clinical.includes('협착') || clinical.includes('추적')) {
+      return { years: 1, reason: `${ageLabel} · 이상 소견 추적 권장` };
+    }
+    if (hasAge && age >= 50) {
+      return { years: 3, reason: `${ageLabel} · 50세↑ 뇌혈관 권장` };
+    }
+    return { years: 5, reason: `${ageLabel} · 정상 소견 예방 기준` };
+  }
+
+  // 11. 골밀도 검사
+  if (text.includes('골밀도') || text.includes('bmd') || text.includes('dexa')) {
+    if (clinical.includes('골다공') || clinical.includes('골감소')) {
+      return { years: 1, reason: `${ageLabel} · 골감소·골다공증 추적` };
+    }
+    if ((gender === 'female' && (!hasAge || age >= 54)) || (gender === 'male' && hasAge && age >= 65)) {
+      return { years: 2, reason: `${ageLabel} · 연령 기준 정기 권장` };
+    }
+    return { years: 3, reason: `${ageLabel} · 일반 예방 권장` };
+  }
+
+  // 12. 심장 초음파 / 관상동맥 CT
+  if (text.includes('심장') || text.includes('관상동맥') || text.includes('echo') || text.includes('coronary')) {
+    if (clinical.includes('석회화') || clinical.includes('협착') || clinical.includes('추적')) {
+      return { years: 1, reason: `${ageLabel} · 심혈관 추적 권장` };
+    }
+    if (!hasAge || age >= 45) {
+      return { years: 3, reason: `${ageLabel} · 중년 심혈관 권장` };
+    }
+    return { years: 5, reason: `${ageLabel} · 45세 미만 기준` };
+  }
+
+  // 13. 흉부 X-ray / 심전도 / 안저·안과
+  if (
+    text.includes('x-ray') ||
+    text.includes('엑스레이') ||
+    text.includes('흉부촬영') ||
+    text.includes('심전도') ||
+    text.includes('ecg') ||
+    text.includes('안저') ||
+    text.includes('안압')
+  ) {
+    if (!hasAge || age >= 40) {
+      return { years: 1, reason: `${ageLabel} · 매년 정기 검진 권장` };
+    }
+    return { years: 2, reason: `${ageLabel} · 기본 검진 권장` };
+  }
+
+  // 14. 기타 일반 검사 항목
+  if (!hasAge || age >= 40) {
+    return { years: 1, reason: `${ageLabel} · 일반 정기 검진 권장` };
+  }
+  return { years: 2, reason: `${ageLabel} · 기본 정기 검진 권장` };
+}
+
+export default function ScheduleAlerts({ checkups, onNavigate }) {
+  const currentYear = new Date().getFullYear();
+  const savedProfileRow = useLiveQuery(() => db.settings.get('userProfile'), []);
+
+  const [birthYearInput, setBirthYearInput] = useState('');
+  const [genderInput, setGenderInput] = useState('male');
+  const [profileMsg, setProfileMsg] = useState('');
+
+  const [editingKey, setEditingKey] = useState(null);
+  const [editValue, setEditValue] = useState(1);
+
+  useEffect(() => {
+    if (savedProfileRow?.value) {
+      if (savedProfileRow.value.birthYear) {
+        setBirthYearInput(String(savedProfileRow.value.birthYear));
+      }
+      if (savedProfileRow.value.gender) {
+        setGenderInput(savedProfileRow.value.gender);
       }
     }
-  }
+  }, [savedProfileRow]);
 
-  const schedules = Array.from(latestProcedureMap.values()).sort(
-    (a, b) => a.nextDueYear - b.nextDueYear
-  );
+  const parsedBirthYear = Number(birthYearInput);
+  const validBirthYear =
+    parsedBirthYear >= 1920 && parsedBirthYear <= currentYear ? parsedBirthYear : null;
+  const userAge = validBirthYear ? currentYear - validBirthYear : null;
 
-  const overdueOrThisYear = schedules.filter((s) => s.nextDueYear <= currentYear);
-  const dueNextYear = schedules.filter((s) => s.nextDueYear === nextYear);
-  const upcomingLater = schedules.filter((s) => s.nextDueYear > nextYear);
+  const handleSaveProfile = async () => {
+    if (birthYearInput && !validBirthYear) {
+      setProfileMsg('출생연도를 4자리 숫자(예: 1985)로 입력해 주세요.');
+      return;
+    }
+    await db.settings.put({
+      key: 'userProfile',
+      value: {
+        birthYear: validBirthYear || null,
+        gender: genderInput,
+      },
+    });
+    setProfileMsg('프로필이 저장되어 권장 주기가 자동 갱신되었습니다.');
+    setTimeout(() => setProfileMsg(''), 2500);
+  };
 
-  // 권장 주기 수동 수정 및 DB 저장
-  const handleSaveInterval = async (item) => {
-    const newInterval = Math.max(1, Math.min(10, Number(editInterval) || 1));
-    const targetCheckup = await db.checkups.get(item.checkupId);
-    if (!targetCheckup) return;
+  // 각 검사 항목별 가장 최신 이력 집계
+  const scheduleItems = useMemo(() => {
+    if (!checkups || checkups.length === 0) return [];
 
-    const updatedProcedures = (targetCheckup.procedures || []).map((p) => {
-      if ((p.code || p.name) === item.key) {
-        return {
-          ...p,
-          intervalYears: newInterval,
-          nextDueYear: item.lastYear + newInterval,
-        };
-      }
-      return p;
+    const sortedCheckups = [...checkups].sort(
+      (a, b) => (b.meta?.year || 0) - (a.meta?.year || 0)
+    );
+    const latestMap = new Map();
+
+    for (const c of sortedCheckups) {
+      const year = Number(c.meta?.year) || currentYear;
+      (c.procedures || []).forEach((proc, idx) => {
+        const key = String(proc.code || proc.name || `PROC_${idx}`).trim().toUpperCase();
+        if (!latestMap.has(key)) {
+          const intervalYears = Math.max(1, Math.min(10, Number(proc.intervalYears) || 1));
+          const nextDueYear = Number(proc.nextDueYear) || year + intervalYears;
+          latestMap.set(key, {
+            key,
+            checkupId: c.id,
+            procIndex: idx,
+            lastYear: year,
+            lastDate: c.meta?.date || `${year}`,
+            hospital: c.meta?.hospital || '검진기관 미상',
+            intervalYears,
+            nextDueYear,
+            proc,
+          });
+        }
+      });
+    }
+
+    return Array.from(latestMap.values()).sort((a, b) => {
+      const diff = a.nextDueYear - b.nextDueYear;
+      if (diff !== 0) return diff;
+      return String(a.proc.name || '').localeCompare(String(b.proc.name || ''));
+    });
+  }, [checkups, currentYear]);
+
+  // 특정 항목의 검진 주기 업데이트 (직접 수정 / 권장 주기 적용 공용)
+  const handleUpdateInterval = async (item, newInterval) => {
+    const safeInterval = Math.max(1, Math.min(10, Number(newInterval) || 1));
+    const target = await db.checkups.get(item.checkupId);
+    if (!target || !Array.isArray(target.procedures)) return;
+
+    const updatedProcedures = target.procedures.map((p, idx) => {
+      if (idx !== item.procIndex) return p;
+      return {
+        ...p,
+        intervalYears: safeInterval,
+        nextDueYear: item.lastYear + safeInterval,
+      };
     });
 
     await db.checkups.update(item.checkupId, { procedures: updatedProcedures });
-    setEditingCode(null);
+    setEditingKey(null);
   };
 
-  const renderScheduleCard = (item, tone) => {
-    const isEditing = editingCode === item.key;
-    const badgeStyles = {
-      urgent: 'bg-red-100 text-red-700',
-      next: 'bg-amber-100 text-amber-800',
-      safe: 'bg-emerald-100 text-emerald-700',
-    };
-
-    return (
-      <div
-        key={item.key}
-        className="bg-white rounded-xl p-3.5 border border-slate-200 shadow-xs space-y-2"
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
-                {item.category || '정밀검사'}
-              </span>
-              <h4 className="font-bold text-slate-900 text-sm">{item.name}</h4>
-            </div>
-            <p className="text-xs text-slate-500 mt-1">
-              최근 수검: <strong>{item.lastYear}년</strong> ({item.lastDate})
-            </p>
-          </div>
-          <span className={`text-xs font-bold px-2.5 py-1 rounded-full shrink-0 ${badgeStyles[tone]}`}>
-            {item.nextDueYear}년 예정
-          </span>
-        </div>
-
-        <p className="text-xs text-slate-600 bg-slate-50 rounded-lg p-2">
-          <span className="font-semibold text-slate-700">최근 소견:</span> {item.finding}
-          {item.recommendation && (
-            <span className="block text-blue-700 mt-0.5">권고: {item.recommendation}</span>
-          )}
-        </p>
-
-        {/* 주기 수정 영역 */}
-        <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-xs">
-          {isEditing ? (
-            <div className="flex items-center gap-2 w-full">
-              <span className="text-slate-600">권장 주기:</span>
-              <input
-                type="number"
-                min="1"
-                max="10"
-                value={editInterval}
-                onChange={(e) => setEditInterval(e.target.value)}
-                className="w-14 px-2 py-1 border border-blue-400 rounded text-center font-bold"
-              />
-              <span className="text-slate-600">년</span>
-              <div className="ml-auto flex gap-1">
-                <button
-                  onClick={() => handleSaveInterval(item)}
-                  className="p-1 bg-blue-600 text-white rounded hover:bg-blue-700"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => setEditingCode(null)}
-                  className="p-1 bg-slate-200 text-slate-600 rounded hover:bg-slate-300"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <>
-              <span className="text-slate-500">
-                설정 주기: <strong className="text-slate-700">{item.intervalYears}년마다</strong>
-              </span>
-              <button
-                onClick={() => {
-                  setEditingCode(item.key);
-                  setEditInterval(item.intervalYears);
-                }}
-                className="flex items-center gap-1 text-blue-600 font-medium hover:underline"
-              >
-                <Edit3 className="w-3 h-3" /> 주기 변경
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-    );
-  };
+  const dueCount = scheduleItems.filter((item) => item.nextDueYear <= currentYear).length;
+  const upcomingCount = scheduleItems.filter((item) => item.nextDueYear === currentYear + 1).length;
 
   return (
-    <div className="space-y-5">
-      {/* 최신 검진 요약 배너 */}
-      <section className="bg-gradient-to-br from-blue-600 to-blue-700 text-white rounded-2xl p-4 shadow-sm space-y-2.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-blue-100 text-xs font-medium">
-            <Activity className="w-4 h-4" />
-            최근 검진 ({latestCheckup.meta?.year}년)
+    <div className="space-y-4">
+      {/* 1. 나이·성별 프로필 설정 카드 */}
+      <section className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+            <User className="w-4 h-4 text-blue-600" /> 내 나이 · 성별 기준 설정
+          </h2>
+          {userAge !== null ? (
+            <span className="text-[11px] font-bold bg-red-50 text-red-600 border border-red-200 px-2 py-0.5 rounded-full">
+              만 {userAge}세 · {genderInput === 'female' ? '여성' : '남성'}
+            </span>
+          ) : (
+            <span className="text-[11px] font-semibold bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full">
+              미입력
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="number"
+            inputMode="numeric"
+            value={birthYearInput}
+            onChange={(e) => setBirthYearInput(e.target.value)}
+            placeholder="출생연도 (예: 1985)"
+            className="flex-1 min-w-[130px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:border-blue-500"
+          />
+
+          <div className="flex bg-slate-100 p-0.5 rounded-xl shrink-0">
+            <button
+              type="button"
+              onClick={() => setGenderInput('male')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                genderInput === 'male' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-500'
+              }`}
+            >
+              남성
+            </button>
+            <button
+              type="button"
+              onClick={() => setGenderInput('female')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                genderInput === 'female' ? 'bg-white text-rose-600 shadow-xs' : 'text-slate-500'
+              }`}
+            >
+              여성
+            </button>
           </div>
+
           <button
-            onClick={() => onNavigate('yearly')}
-            className="text-xs bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded-lg font-medium"
+            type="button"
+            onClick={handleSaveProfile}
+            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1 shrink-0"
           >
-            전체 결과 보기
+            <Save className="w-3.5 h-3.5" /> 저장
           </button>
         </div>
-        <div className="text-sm font-medium leading-relaxed">
-          {latestCheckup.meta?.summary || '종합 소견 없음'}
-        </div>
-        <div className="flex gap-2 pt-1 text-xs">
-          <span className="bg-white/15 px-2.5 py-1 rounded-lg">
-            수치 항목 <strong>{latestCheckup.metrics?.length || 0}개</strong>
-          </span>
-          <span className={`px-2.5 py-1 rounded-lg ${abnormalMetrics.length > 0 ? 'bg-amber-400 text-slate-900 font-bold' : 'bg-emerald-400/25'}`}>
-            주의·이상 <strong>{abnormalMetrics.length}건</strong>
-          </span>
-        </div>
+
+        <p className="text-[11px] text-slate-500">
+          출생연도와 성별을 저장하면 각 검진 항목마다{' '}
+          <strong className="text-red-600">권장 추천 주기(빨간색)</strong>가 자동 계산됩니다.
+        </p>
+        {profileMsg && <p className="text-xs text-emerald-600 font-semibold">{profileMsg}</p>}
       </section>
 
-      {/* 올해 또는 기한 경과 항목 */}
-      {overdueOrThisYear.length > 0 && (
-        <section className="space-y-2.5">
-          <h3 className="flex items-center gap-1.5 text-sm font-bold text-red-600">
-            <AlertTriangle className="w-4 h-4" />
-            올해({currentYear}년) 수검 필요 ({overdueOrThisYear.length}건)
-          </h3>
-          <div className="space-y-2.5">
-            {overdueOrThisYear.map((item) => renderScheduleCard(item, 'urgent'))}
+      {/* 2. 요약 배너 */}
+      {checkups.length > 0 && (
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-xs">
+            <div className="text-[11px] font-semibold text-slate-500">올해 검진 필요·경과</div>
+            <div className="mt-1 flex items-baseline gap-1">
+              <span className={`text-2xl font-extrabold ${dueCount > 0 ? 'text-red-600' : 'text-slate-900'}`}>
+                {dueCount}
+              </span>
+              <span className="text-xs text-slate-500">건</span>
+            </div>
           </div>
-        </section>
+          <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-xs">
+            <div className="text-[11px] font-semibold text-slate-500">내년({currentYear + 1}년) 예정</div>
+            <div className="mt-1 flex items-baseline gap-1">
+              <span className="text-2xl font-extrabold text-blue-600">{upcomingCount}</span>
+              <span className="text-xs text-slate-500">건</span>
+            </div>
+          </div>
+        </div>
       )}
 
-      {/* 내년 수검 예정 항목 */}
-      <section className="space-y-2.5">
-        <h3 className="flex items-center gap-1.5 text-sm font-bold text-amber-700">
-          <Clock className="w-4 h-4" />
-          내년({nextYear}년) 받아야 할 검진 ({dueNextYear.length}건)
-        </h3>
-        {dueNextYear.length === 0 ? (
-          <div className="bg-white rounded-xl p-4 border border-slate-200 text-xs text-slate-500 text-center">
-            내년({nextYear}년)에 예정된 특수·내시경 검진이 없습니다.
+      {/* 3. 데이터 없을 때 안내 */}
+      {checkups.length === 0 ? (
+        <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-3">
+          <Bell className="w-9 h-9 text-slate-300 mx-auto" />
+          <div className="space-y-1">
+            <p className="text-sm font-bold text-slate-800">등록된 건강검진 기록이 없습니다.</p>
+            <p className="text-xs text-slate-500">
+              PDF를 추가하거나 백업 JSON을 불러오면 검진 주기와 알림이 자동 생성됩니다.
+            </p>
           </div>
-        ) : (
-          <div className="space-y-2.5">
-            {dueNextYear.map((item) => renderScheduleCard(item, 'next'))}
-          </div>
-        )}
-      </section>
-
-      {/* 내후년 이후 예정 항목 */}
-      {upcomingLater.length > 0 && (
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('upload')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700"
+            >
+              <FilePlus className="w-4 h-4" /> PDF 추가 / 백업 불러오기
+            </button>
+          )}
+        </div>
+      ) : scheduleItems.length === 0 ? (
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 text-center text-xs text-slate-500">
+          저장된 검진 기록에 내시경·초음파·영상 검사 항목이 아직 없습니다.
+        </div>
+      ) : (
+        /* 4. 항목별 주기 관리 및 권장 주기 카드 목록 */
         <section className="space-y-2.5">
-          <h3 className="flex items-center gap-1.5 text-sm font-bold text-emerald-700">
-            <CheckCircle2 className="w-4 h-4" />
-            {nextYear + 1}년 이후 예정 ({upcomingLater.length}건)
-          </h3>
-          <div className="space-y-2.5">
-            {upcomingLater.map((item) => renderScheduleCard(item, 'safe'))}
+          <div className="flex items-center justify-between px-1">
+            <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
+              <Calendar className="w-3.5 h-3.5" /> 항목별 검진 주기 관리 ({scheduleItems.length}건)
+            </h3>
+            <span className="text-[11px] text-slate-400">직접 수정 또는 권장 주기 적용</span>
           </div>
+
+          {scheduleItems.map((item) => {
+            const yearsLeft = item.nextDueYear - currentYear;
+            const isOverdue = yearsLeft < 0;
+            const isDueNow = yearsLeft === 0;
+            const isEditing = editingKey === item.key;
+
+            const rec = getRecommendedGuideline(item.proc, userAge, genderInput);
+            const hasDiffFromRec = rec.years !== null && rec.years !== item.intervalYears;
+
+            return (
+              <div
+                key={item.key}
+                className={`bg-white rounded-2xl p-4 border shadow-xs space-y-2.5 ${
+                  isOverdue || isDueNow ? 'border-red-200' : 'border-slate-200'
+                }`}
+              >
+                {/* 상단: 검사명 & 기한 상태 배지 */}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-semibold">
+                        {item.proc.category || '영상'}
+                      </span>
+                      <span className="text-sm font-bold text-slate-900">{item.proc.name}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      최근 검진: {item.lastYear}년 ({item.hospital})
+                    </p>
+                  </div>
+
+                  {isOverdue ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-red-600 text-white shrink-0">
+                      <AlertTriangle className="w-3 h-3" /> {Math.abs(yearsLeft)}년 경과
+                    </span>
+                  ) : isDueNow ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-red-100 text-red-700 shrink-0">
+                      <Bell className="w-3 h-3" /> 올해 검진
+                    </span>
+                  ) : yearsLeft === 1 ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 shrink-0">
+                      <Clock className="w-3 h-3" /> 내년({item.nextDueYear}년)
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 shrink-0">
+                      <CheckCircle2 className="w-3 h-3" /> {item.nextDueYear}년 예정
+                    </span>
+                  )}
+                </div>
+
+                {/* 소견 요약 */}
+                {item.proc.finding && (
+                  <p className="text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2 leading-relaxed">
+                    {item.proc.finding}
+                  </p>
+                )}
+
+                {/* 나이·성별 기반 권장 추천 주기 빨간색 강조 박스 */}
+                <div className="bg-red-50 border border-red-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-red-600">
+                      {rec.years !== null
+                        ? `권장 추천 주기: ${rec.years}년 (${item.lastYear + rec.years}년 예정)`
+                        : '권장 대상 아님'}
+                    </div>
+                    <div className="text-[11px] text-red-500 truncate">{rec.reason}</div>
+                  </div>
+                  {hasDiffFromRec && (
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateInterval(item, rec.years)}
+                      className="px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-[11px] font-bold shrink-0"
+                    >
+                      {rec.years}년 적용
+                    </button>
+                  )}
+                </div>
+
+                {/* 현재 설정 주기 & 직접 수정 컨트롤 */}
+                <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-2">
+                  <div className="text-xs text-slate-700">
+                    현재 설정:{' '}
+                    <strong className="text-slate-900">{item.intervalYears}년 주기</strong>
+                    <span className="text-slate-400 ml-1">→ {item.nextDueYear}년</span>
+                  </div>
+
+                  {!isEditing ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingKey(item.key);
+                        setEditValue(item.intervalYears);
+                      }}
+                      className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" /> 직접 수정
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setEditingKey(null)}
+                      className="text-xs text-slate-400 font-semibold px-2 py-1"
+                    >
+                      취소
+                    </button>
+                  )}
+                </div>
+
+                {/* 직접 수정 펼침 패널 (빠른 선택 + 1~10년 자유 조절) */}
+                {isEditing && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">주기 직접 선택 (1~10년)</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditValue((v) => Math.max(1, v - 1))}
+                          className="p-1.5 bg-white border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-100"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="w-12 text-center text-sm font-extrabold text-blue-700">
+                          {editValue}년
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditValue((v) => Math.min(10, v + 1))}
+                          className="p-1.5 bg-white border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-100"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex gap-1">
+                        {[1, 2, 3, 5].map((yr) => (
+                          <button
+                            key={yr}
+                            type="button"
+                            onClick={() => setEditValue(yr)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                              editValue === yr
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-white text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {yr}년
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateInterval(item, editValue)}
+                        className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold"
+                      >
+                        저장 ({item.lastYear + editValue}년)
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </section>
       )}
     </div>
