@@ -17,6 +17,8 @@ const EXCLUDED_MODEL_KEYWORDS = [
   'robotics',
   'computer-use',
   'bisheng',
+  'gemini-2.5',
+  'gemini-4-argon',
 ];
 
 function sleep(ms) {
@@ -113,7 +115,6 @@ async function decryptPdfToParts(file, password, onStatus) {
       canvas.width = viewport.width;
       canvas.height = viewport.height;
 
-      // pdfjs-dist v5 호환을 위해 canvas와 canvasContext 함께 전달
       await page.render({ canvas, canvasContext: context, viewport }).promise;
       const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
       const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
@@ -437,9 +438,10 @@ ${procsText}
 
   const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
 
+  // 선택 모델 + 대체 가용 모델 큐 구성 (최대 6개 모델까지 순차 시도)
   const candidateModels = Array.from(
     new Set([model, ...fallbackModels].map((m) => String(m || '').trim()).filter(Boolean))
-  ).slice(0, 3);
+  ).slice(0, 6);
 
   let lastError = null;
 
@@ -483,6 +485,16 @@ ${procsText}
         };
       } catch (err) {
         lastError = err;
+
+        // 404 응답에 대체 모델 안내("use models/...")가 있으면 다음 시도로 즉시 삽입
+        const suggestedMatch = String(err?.message || '').match(/use models\/([a-z0-9._-]+)/i);
+        if (
+          suggestedMatch?.[1] &&
+          candidateModels.length < 8 &&
+          !candidateModels.includes(suggestedMatch[1])
+        ) {
+          candidateModels.splice(mIdx + 1, 0, suggestedMatch[1]);
+        }
 
         if (isRetryableError(err) && attempt < maxRetries) {
           const waitMs = RETRY_DELAYS_MS[attempt] || 6000;
