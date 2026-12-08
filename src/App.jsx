@@ -88,36 +88,38 @@ export default function App() {
   };
 
   return (
-    <div className="max-w-md mx-auto min-h-screen bg-slate-50 flex flex-col shadow-lg relative">
+    <div className="w-full min-h-screen bg-slate-50 flex flex-col relative">
       {/* 상단 앱 바 */}
-      <header className="sticky top-0 z-10 bg-white border-b border-slate-200 px-4 py-3.5 flex items-center justify-between">
-        <div>
-          <h1 className="text-lg font-bold text-slate-900">내 건강검진 수첩</h1>
-          <p className="text-xs text-slate-500">
-            저장된 검진: <strong className="text-blue-600">{checkups.length}개년</strong>
-          </p>
-        </div>
-        <div className="flex gap-1.5">
-          <button
-            onClick={seedSampleData}
-            className="flex items-center gap-1 text-xs bg-blue-50 text-blue-700 px-2.5 py-1.5 rounded-lg font-medium hover:bg-blue-100"
-          >
-            <Database className="w-3.5 h-3.5" /> 샘플넣기
-          </button>
-          {checkups.length > 0 && (
+      <header className="sticky top-0 z-10 bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5">
+        <div className="max-w-5xl mx-auto flex items-center justify-between">
+          <div>
+            <h1 className="text-lg font-bold text-slate-900">내 건강검진 수첩</h1>
+            <p className="text-xs text-slate-500">
+              저장된 검진: <strong className="text-blue-600">{checkups.length}개년</strong>
+            </p>
+          </div>
+          <div className="flex gap-1.5">
             <button
-              onClick={openDeleteModal}
-              className="flex items-center gap-1 text-xs bg-slate-100 text-slate-700 px-2.5 py-1.5 rounded-lg font-medium hover:bg-red-50 hover:text-red-600"
-              title="연도별 선택·부분 삭제"
+              onClick={seedSampleData}
+              className="flex items-center gap-1 text-xs bg-blue-50 text-blue-700 px-2.5 py-1.5 rounded-lg font-medium hover:bg-blue-100"
             >
-              <Trash2 className="w-3.5 h-3.5" /> 삭제
+              <Database className="w-3.5 h-3.5" /> 샘플넣기
             </button>
-          )}
+            {checkups.length > 0 && (
+              <button
+                onClick={openDeleteModal}
+                className="flex items-center gap-1 text-xs bg-slate-100 text-slate-700 px-2.5 py-1.5 rounded-lg font-medium hover:bg-red-50 hover:text-red-600"
+                title="연도별 선택·부분 삭제"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> 삭제
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* 메인 콘텐츠 영역 */}
-      <main className="flex-1 p-4 pb-24">
+      {/* 메인 콘텐츠 영역 (폴드8 와이드 펼침 시 전체 폭 활용) */}
+      <main className="flex-1 w-full max-w-5xl mx-auto p-4 sm:px-6 pb-24">
         {activeTab === 'home' && (
           <ScheduleAlerts checkups={checkups} onNavigate={setActiveTab} />
         )}
@@ -132,7 +134,7 @@ export default function App() {
       {/* 연도별 선택·부분 삭제 모달 */}
       {showDeleteModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-end sm:items-center justify-center p-3">
-          <div className="w-full max-w-md bg-white rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[80vh]">
+          <div className="w-full max-w-lg bg-white rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[80vh]">
             <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">저장된 검진 기록 삭제</h2>
@@ -243,24 +245,26 @@ export default function App() {
         </div>
       )}
 
-      {/* 하단 모바일 내비게이션 바 */}
-      <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-slate-200 px-2 py-2 flex justify-around z-20">
-        {TABS.map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`flex flex-col items-center gap-1 px-2 py-1 rounded-lg transition-colors ${
-                isActive ? 'text-blue-600 font-semibold' : 'text-slate-400 hover:text-slate-600'
-              }`}
-            >
-              <Icon className="w-5 h-5" />
-              <span className="text-[11px]">{tab.label}</span>
-            </button>
-          );
-        })}
+      {/* 하단 모바일·태블릿 반응형 내비게이션 바 */}
+      <nav className="fixed bottom-0 left-0 right-0 w-full bg-white border-t border-slate-200 px-2 py-2 z-20">
+        <div className="max-w-5xl mx-auto flex justify-around">
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex flex-col items-center gap-1 px-3 py-1 rounded-lg transition-colors ${
+                  isActive ? 'text-blue-600 font-semibold' : 'text-slate-400 hover:text-slate-600'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[11px]">{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </nav>
     </div>
   );
