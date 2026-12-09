@@ -27,6 +27,260 @@ const TABS = [
   { id: 'upload', label: 'PDF추가', icon: FilePlus },
 ];
 
+// 1. 높아도 좋은 지표 (상한 초과 시 '정상' 처리)
+const HIGHER_IS_BETTER_RULES = [
+  {
+    match: (code, name, raw) =>
+      code === 'SOFT_LEAN_MASS' ||
+      (!name.includes('지방') &&
+        !raw.includes('지방') &&
+        !name.includes('조절') &&
+        (name.includes('근육량') || raw.includes('근육량'))),
+    fallbackMin: 35,
+  },
+  {
+    match: (code, name, raw) =>
+      code === 'SKELETAL_MUSCLE' ||
+      code === 'SMM' ||
+      (!name.includes('조절') &&
+        !name.includes('부위') &&
+        (name.includes('골격근') || raw.includes('골격근'))),
+    fallbackMin: 20,
+  },
+  {
+    match: (code, name, raw) =>
+      code === 'FFM' || name.includes('제지방') || raw.includes('제지방'),
+    fallbackMin: 35,
+  },
+  {
+    match: (code, name, raw) =>
+      code === 'BMR' || name.includes('기초대사') || raw.includes('기초대사'),
+    fallbackMin: 1100,
+  },
+  {
+    match: (code, name, raw) =>
+      code === 'HDL' || name.includes('hdl') || raw.includes('hdl') || name.includes('고밀도'),
+    fallbackMin: 40,
+  },
+  {
+    match: (code, name, raw) =>
+      code === 'EGFR' || code === 'GFR' || name.includes('사구체') || name.includes('gfr'),
+    fallbackMin: 60,
+  },
+  {
+    match: (code, name, raw) =>
+      code.includes('FVC') ||
+      code.includes('FEV') ||
+      name.includes('폐활량') ||
+      name.includes('노력성') ||
+      raw.includes('fev') ||
+      raw.includes('fvc'),
+    fallbackMin: 80,
+  },
+  {
+    match: (code, name, raw) =>
+      code.includes('VITAMIN_D') ||
+      code.includes('VIT_D') ||
+      name.includes('비타민d') ||
+      name.includes('비타민 d') ||
+      raw.includes('vitamin d'),
+    fallbackMin: 20,
+  },
+  {
+    match: (code, name, raw) =>
+      code === 'HBSAB' ||
+      code === 'HAVAB' ||
+      name.includes('간염항체') ||
+      name.includes('간염 항체') ||
+      raw.includes('anti-hbs') ||
+      raw.includes('anti-hav'),
+    fallbackMin: 10,
+  },
+];
+
+// 2. 낮아도 좋은 지표 (상한 이하이면서 안전 최소치 이상이면 '정상' 처리)
+const LOWER_IS_BETTER_RULES = [
+  {
+    // 간·담도 효소 (AST, ALT, γ-GTP, ALP)
+    match: (code, name, raw) =>
+      ['AST', 'GOT', 'ALT', 'GPT', 'GGT', 'GTP', 'ALP'].includes(code) ||
+      name.includes('ast') ||
+      name.includes('alt') ||
+      name.includes('감마') ||
+      name.includes('gtp') ||
+      name.includes('알칼리') ||
+      raw.includes('ast') ||
+      raw.includes('alt'),
+    safeFloor: 0,
+    fallbackMax: 45,
+  },
+  {
+    // 빌리루빈
+    match: (code, name, raw) =>
+      code.includes('BILIRUBIN') || name.includes('빌리루빈') || raw.includes('bilirubin'),
+    safeFloor: 0,
+    fallbackMax: 1.3,
+  },
+  {
+    // LDL 콜레스테롤
+    match: (code, name, raw) =>
+      code === 'LDL' || name.includes('ldl') || raw.includes('ldl') || name.includes('저밀도'),
+    safeFloor: 40,
+    fallbackMax: 130,
+  },
+  {
+    // 중성지방 (TG)
+    match: (code, name, raw) =>
+      code === 'TG' ||
+      code === 'TRIGLYCERIDE' ||
+      name.includes('중성지방') ||
+      raw.includes('triglyceride'),
+    safeFloor: 30,
+    fallbackMax: 150,
+  },
+  {
+    // 염증수치 (CRP, hs-CRP)
+    match: (code, name, raw) =>
+      code.includes('CRP') || name.includes('crp') || name.includes('반응성단백') || name.includes('반응성 단백'),
+    safeFloor: 0,
+    fallbackMax: 0.5,
+  },
+  {
+    // 요산, BUN
+    match: (code, name, raw) =>
+      code === 'URIC_ACID' || code === 'BUN' || name.includes('요산') || name.includes('요소질소'),
+    safeFloor: 2.5,
+    fallbackMax: 7.0,
+  },
+  {
+    // 종양표지자
+    match: (code, name, raw) =>
+      ['AFP', 'CEA', 'CA19_9', 'CA19-9', 'CA125', 'PSA'].includes(code) ||
+      name.includes('종양표지') ||
+      name.includes('태아단백') ||
+      name.includes('전립선특이'),
+    safeFloor: 0,
+    fallbackMax: 5.0,
+  },
+  {
+    // 체지방량 · 체지방률 · 내장지방레벨 (극단적 저체지방 제외)
+    match: (code, name, raw) =>
+      ['BODY_FAT_MASS', 'BODY_FAT_PERCENT', 'VISCERAL_FAT'].includes(code) ||
+      name.includes('체지방') ||
+      name.includes('내장지방'),
+    safeFloor: 1,
+    fallbackMax: 25,
+  },
+];
+
+function extractNum(m) {
+  if (!m) return null;
+  if (typeof m.numericValue === 'number' && Number.isFinite(m.numericValue)) {
+    return m.numericValue;
+  }
+  const match = String(m.displayValue || '')
+    .replace(/,/g, '')
+    .match(/-?\d+(\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+
+function parseRefBounds(m) {
+  let refMin = typeof m.refMin === 'number' && Number.isFinite(m.refMin) ? m.refMin : null;
+  let refMax = typeof m.refMax === 'number' && Number.isFinite(m.refMax) ? m.refMax : null;
+
+  if ((refMin === null || refMax === null) && m.refText) {
+    const str = String(m.refText).replace(/,/g, '');
+    const rangeMatch = str.match(/(\d+(?:\.\d+)?)\s*[~-]\s*(\d+(?:\.\d+)?)/);
+    if (rangeMatch) {
+      if (refMin === null) refMin = Number(rangeMatch[1]);
+      if (refMax === null) refMax = Number(rangeMatch[2]);
+    } else {
+      const underMatch = str.match(/(\d+(?:\.\d+)?)\s*(?:미만|이하|<|≤)/);
+      if (underMatch && refMax === null) refMax = Number(underMatch[1]);
+      const overMatch = str.match(/(\d+(?:\.\d+)?)\s*(?:이상|초과|>|≥)/);
+      if (overMatch && refMin === null) refMin = Number(overMatch[1]);
+    }
+  }
+  return { refMin, refMax };
+}
+
+function sanitizeCheckupMetrics(checkup) {
+  const metrics = Array.isArray(checkup?.metrics) ? checkup.metrics : [];
+  if (metrics.length === 0) return metrics;
+
+  // 같은 연도의 체성분 보조 지표 조회 (근육형 BMI 판단용)
+  const findVal = (pred) => {
+    const item = metrics.find(pred);
+    return extractNum(item);
+  };
+
+  const weightVal = findVal(
+    (m) => m.code === 'WEIGHT' || m.name === '체중' || m.rawName === '체중'
+  );
+  const smmVal = findVal(
+    (m) => m.code === 'SKELETAL_MUSCLE' || m.code === 'SMM' || String(m.name || '').includes('골격근')
+  );
+  const pbfVal = findVal(
+    (m) => m.code === 'BODY_FAT_PERCENT' || m.code === 'PBF' || String(m.name || '').includes('체지방률')
+  );
+  const waistVal = findVal(
+    (m) => m.code === 'WAIST' || String(m.name || '').includes('허리둘레') || String(m.name || '').includes('복부둘레')
+  );
+  const visceralVal = findVal(
+    (m) => m.code === 'VISCERAL_FAT' || String(m.name || '').includes('내장지방레벨')
+  );
+
+  // 근육형 체형 여부 (골격근량이 체중의 40% 이상이고 복부비만·내장비만이 없을 때)
+  const hasStrongMuscle =
+    smmVal !== null && (weightVal !== null ? smmVal >= weightVal * 0.4 : smmVal >= 32);
+  const isFatHealthy = pbfVal === null || pbfVal <= 22.0;
+  const isWaistHealthy = waistVal === null || waistVal < 90.0;
+  const isVisceralHealthy = visceralVal === null || visceralVal < 10;
+  const isMuscularBuild = hasStrongMuscle && isFatHealthy && isWaistHealthy && isVisceralHealthy;
+
+  return metrics.map((m) => {
+    if (!m || !m.status || m.status === '정상') return m;
+
+    const code = String(m.code || '').toUpperCase();
+    const name = String(m.name || '').toLowerCase();
+    const raw = String(m.rawName || '').toLowerCase();
+    const num = extractNum(m);
+    if (num === null) return m;
+
+    const { refMin, refMax } = parseRefBounds(m);
+
+    // 1. 근육형 과체중 BMI 보정 (BMI 18.5 ~ 27.0 이면서 근육 발달 + 복부/체지방 양호)
+    if (code === 'BMI' || name.includes('체질량') || name.includes('bmi')) {
+      if (num >= 18.5 && num <= 27.0 && isMuscularBuild) {
+        return { ...m, status: '정상' };
+      }
+      return m;
+    }
+
+    // 2. 높아도 좋은 지표 보정
+    const highRule = HIGHER_IS_BETTER_RULES.find((r) => r.match(code, name, raw));
+    if (highRule) {
+      const minBound = refMin !== null ? refMin : highRule.fallbackMin;
+      if (num >= minBound) {
+        return { ...m, status: '정상' };
+      }
+      return m;
+    }
+
+    // 3. 낮아도 좋은 지표 보정
+    const lowRule = LOWER_IS_BETTER_RULES.find((r) => r.match(code, name, raw));
+    if (lowRule) {
+      const maxBound = refMax !== null ? refMax : lowRule.fallbackMax;
+      if (num >= lowRule.safeFloor && num <= maxBound) {
+        return { ...m, status: '정상' };
+      }
+      return m;
+    }
+
+    return m;
+  });
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('home');
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -35,7 +289,12 @@ export default function App() {
   const checkups =
     useLiveQuery(async () => {
       const list = await db.checkups.toArray();
-      return list.sort((a, b) => (b.meta?.year || 0) - (a.meta?.year || 0));
+      return list
+        .sort((a, b) => (b.meta?.year || 0) - (a.meta?.year || 0))
+        .map((c) => ({
+          ...c,
+          metrics: sanitizeCheckupMetrics(c),
+        }));
     }, []) || [];
 
   const openDeleteModal = () => {
