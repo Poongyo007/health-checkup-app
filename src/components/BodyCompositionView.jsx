@@ -17,110 +17,166 @@ import {
 import { db } from '../db/database';
 import MetricInfoModal from './MetricInfoModal';
 
-// 체성분·신체계측 9대 표준 지표 정의
+// 체성분·신체계측 9대 표준 지표 (유사 항목명 충돌 방지를 위한 1순위 priorityMatch 적용)
 const BODY_SPECS = [
   {
     code: 'HEIGHT',
     name: '신장',
     unit: 'cm',
-    placeholder: '175.0',
-    match: (m) => {
+    placeholder: '177.9',
+    priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || m.rawName || '').trim().toLowerCase();
-      if (code === 'HEIGHT') return true;
-      return name === '키' || name.includes('신장') || name.includes('height');
+      return code === 'HEIGHT' || name === '신장' || name === '키';
+    },
+    match: (m) => {
+      const name = String(m.name || m.rawName || '').trim().toLowerCase();
+      return name.includes('신장') || name.includes('height');
     },
   },
   {
     code: 'WEIGHT',
     name: '체중',
     unit: 'kg',
-    placeholder: '72.5',
-    match: (m) => {
+    placeholder: '80.8',
+    priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || m.rawName || '').trim().toLowerCase();
-      if (code === 'WEIGHT') return true;
-      if (name.includes('표준') || name.includes('적정') || name.includes('제지방')) return false;
-      return name.includes('체중') || name.includes('몸무게') || name === 'weight';
+      return code === 'WEIGHT' || name === '체중' || name === '몸무게';
+    },
+    match: (m) => {
+      const name = String(m.name || m.rawName || '').trim().toLowerCase();
+      if (
+        name.includes('표준') ||
+        name.includes('적정') ||
+        name.includes('권장') ||
+        name.includes('조절') ||
+        name.includes('제지방')
+      ) {
+        return false;
+      }
+      return name.includes('체중') || name === 'weight';
     },
   },
   {
     code: 'SKELETAL_MUSCLE',
     name: '골격근량',
     unit: 'kg',
-    placeholder: '34.5',
-    match: (m) => {
+    placeholder: '36.0',
+    // 일반 '근육량(60.0kg)' 오매칭을 원천 차단하고 오직 '골격근량'만 허용
+    priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
-      const name = String(m.name || m.rawName || '').trim().toLowerCase();
-      if (code === 'SKELETAL_MUSCLE' || code === 'SMM') return true;
-      return name.includes('골격근') || name.includes('근육량') || name.includes('skeletal');
+      const name = String(m.name || '').trim().toLowerCase();
+      const rawName = String(m.rawName || '').trim().toLowerCase();
+      if (code === 'SOFT_LEAN_MASS') return false;
+      if (!rawName.includes('골격') && rawName.includes('근육량')) return false;
+      if (name.includes('조절') || name.includes('제지방') || name.includes('부위')) return false;
+      return (
+        code === 'SKELETAL_MUSCLE' ||
+        code === 'SMM' ||
+        name.includes('골격근') ||
+        rawName.includes('골격근') ||
+        name.includes('skeletal')
+      );
     },
+    match: () => false,
   },
   {
     code: 'BODY_FAT_MASS',
     name: '체지방량',
     unit: 'kg',
-    placeholder: '14.2',
-    match: (m) => {
+    placeholder: '16.4',
+    priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || m.rawName || '').trim().toLowerCase();
+      return code === 'BODY_FAT_MASS' || code === 'BFM' || name.includes('체지방량');
+    },
+    match: (m) => {
+      const name = String(m.name || m.rawName || '').trim().toLowerCase();
       const unit = String(m.unit || '').trim().toLowerCase();
-      if (code === 'BODY_FAT_MASS' || code === 'BFM') return true;
-      if (name.includes('률') || name.includes('율') || unit === '%') return false;
-      return name.includes('체지방량') || (name.includes('체지방') && !name.includes('내장'));
+      if (
+        name.includes('률') ||
+        name.includes('율') ||
+        unit === '%' ||
+        name.includes('내장') ||
+        name.includes('피하') ||
+        name.includes('조절')
+      ) {
+        return false;
+      }
+      return name.includes('체지방');
     },
   },
   {
     code: 'BODY_FAT_PERCENT',
     name: '체지방률',
     unit: '%',
-    placeholder: '19.5',
-    match: (m) => {
+    placeholder: '20.3',
+    priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || m.rawName || '').trim().toLowerCase();
-      const unit = String(m.unit || '').trim().toLowerCase();
-      if (code === 'BODY_FAT_PERCENT' || code === 'PBF') return true;
       return (
+        code === 'BODY_FAT_PERCENT' ||
+        code === 'PBF' ||
         name.includes('체지방률') ||
         name.includes('체지방율') ||
-        name.includes('지방률') ||
-        (name.includes('체지방') && unit === '%')
+        name.includes('지방률')
       );
+    },
+    match: (m) => {
+      const name = String(m.name || m.rawName || '').trim().toLowerCase();
+      const unit = String(m.unit || '').trim().toLowerCase();
+      return name.includes('체지방') && unit === '%';
     },
   },
   {
     code: 'BMI',
     name: '체질량지수(BMI)',
     unit: 'kg/m²',
-    placeholder: '23.4',
-    match: (m) => {
+    placeholder: '25.5',
+    priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || m.rawName || '').trim().toLowerCase();
-      if (code === 'BMI') return true;
-      return name.includes('체질량') || name.includes('bmi');
+      return code === 'BMI' || name.includes('체질량') || name.includes('bmi');
     },
+    match: () => false,
   },
   {
     code: 'WAIST',
     name: '허리둘레',
     unit: 'cm',
-    placeholder: '84.0',
-    match: (m) => {
+    placeholder: '87.8',
+    priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || m.rawName || '').trim().toLowerCase();
-      if (code === 'WAIST') return true;
-      return name.includes('허리둘레') || name.includes('복부둘레') || name.includes('waist');
+      return (
+        code === 'WAIST' ||
+        name.includes('허리둘레') ||
+        name.includes('복부둘레') ||
+        name.includes('waist')
+      );
     },
+    match: () => false,
   },
   {
     code: 'VISCERAL_FAT',
-    name: '내장지방',
+    name: '내장지방레벨',
     unit: '레벨',
-    placeholder: '7',
-    match: (m) => {
+    placeholder: '9',
+    priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || m.rawName || '').trim().toLowerCase();
-      if (code === 'VISCERAL_FAT') return true;
+      return (
+        code === 'VISCERAL_FAT' ||
+        code === 'VISCERAL_FAT_LEVEL' ||
+        name.includes('내장지방레벨') ||
+        name.includes('내장지방 레벨') ||
+        name.includes('내장지방지수')
+      );
+    },
+    match: (m) => {
+      const name = String(m.name || m.rawName || '').trim().toLowerCase();
+      if (name.includes('면적') || name.includes('량') || name.includes('비율')) return false;
       return name.includes('내장지방') || name.includes('visceral');
     },
   },
@@ -128,15 +184,24 @@ const BODY_SPECS = [
     code: 'BMR',
     name: '기초대사량',
     unit: 'kcal',
-    placeholder: '1680',
-    match: (m) => {
+    placeholder: '1760',
+    priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || m.rawName || '').trim().toLowerCase();
-      if (code === 'BMR') return true;
-      return name.includes('기초대사') || name.includes('bmr');
+      return code === 'BMR' || name.includes('기초대사') || name.includes('bmr');
     },
+    match: () => false,
   },
 ];
+
+function findMetricBySpec(metrics, spec) {
+  if (!Array.isArray(metrics) || metrics.length === 0) return null;
+  if (typeof spec.priorityMatch === 'function') {
+    const exact = metrics.find((m) => spec.priorityMatch(m));
+    if (exact) return exact;
+  }
+  return metrics.find((m) => spec.match(m)) || null;
+}
 
 const CHART_METRICS = [
   { code: 'WEIGHT', label: '체중(kg)', color: '#2563eb' },
@@ -157,9 +222,20 @@ function extractNumeric(m) {
 }
 
 // 인바디 스타일 구간 막대(표준이하 / 표준 / 표준이상) 컴포넌트
-function InBodyGaugeBar({ label, value, unit, minScale, stdMin, stdMax, maxScale, isHigherBetter, onInfo }) {
+function InBodyGaugeBar({
+  label,
+  value,
+  unit,
+  minScale,
+  stdMin,
+  stdMax,
+  maxScale,
+  isHigherBetter,
+  onInfo,
+}) {
   const hasVal = typeof value === 'number' && Number.isFinite(value);
-  const clampPct = (v) => Math.max(0, Math.min(100, ((v - minScale) / (maxScale - minScale)) * 100));
+  const clampPct = (v) =>
+    Math.max(0, Math.min(100, ((v - minScale) / (maxScale - minScale)) * 100));
 
   const valPct = hasVal ? clampPct(value) : 0;
   const stdStartPct = clampPct(stdMin);
@@ -206,9 +282,7 @@ function InBodyGaugeBar({ label, value, unit, minScale, stdMin, stdMax, maxScale
         </div>
       </div>
 
-      {/* 표준 구간 배경 + 수치 막대 */}
       <div className="relative h-3.5 bg-slate-100 rounded-full overflow-hidden">
-        {/* 표준 구간 음영 */}
         <div
           style={{
             left: `${stdStartPct}%`,
@@ -216,7 +290,6 @@ function InBodyGaugeBar({ label, value, unit, minScale, stdMin, stdMax, maxScale
           }}
           className="absolute top-0 bottom-0 bg-emerald-200/60 border-x border-emerald-400/70"
         />
-        {/* 실제 값 막대 */}
         {hasVal && (
           <div
             style={{ width: `${Math.max(3, valPct)}%` }}
@@ -247,7 +320,6 @@ export default function BodyCompositionView({ checkups }) {
   const [saveNotice, setSaveNotice] = useState('');
   const [infoModalItem, setInfoModalItem] = useState(null);
 
-  // 과거 -> 최신 오름차순으로 정렬된 연도별 체성분 스냅샷 생성
   const timeline = useMemo(() => {
     if (!checkups || checkups.length === 0) return [];
     const sorted = [...checkups].sort((a, b) => {
@@ -260,21 +332,18 @@ export default function BodyCompositionView({ checkups }) {
       const values = {};
       const rawItems = {};
       for (const spec of BODY_SPECS) {
-        const found = (c.metrics || []).find((m) => spec.match(m));
+        const found = findMetricBySpec(c.metrics, spec);
         values[spec.code] = extractNumeric(found);
         rawItems[spec.code] = found || null;
       }
 
-      // 체중과 신장이 있는데 BMI가 비어있다면 자동 계산 보조
       if (values.BMI === null && values.HEIGHT && values.WEIGHT) {
         const hm = values.HEIGHT / 100;
         if (hm > 0) values.BMI = Number((values.WEIGHT / (hm * hm)).toFixed(1));
       }
-      // 체중과 체지방량이 있는데 체지방률이 비어있다면 자동 계산 보조
       if (values.BODY_FAT_PERCENT === null && values.WEIGHT && values.BODY_FAT_MASS) {
         values.BODY_FAT_PERCENT = Number(((values.BODY_FAT_MASS / values.WEIGHT) * 100).toFixed(1));
       }
-      // 체중과 체지방률이 있는데 체지방량이 비어있다면 자동 계산 보조
       if (values.BODY_FAT_MASS === null && values.WEIGHT && values.BODY_FAT_PERCENT) {
         values.BODY_FAT_MASS = Number(((values.WEIGHT * values.BODY_FAT_PERCENT) / 100).toFixed(1));
       }
@@ -318,7 +387,6 @@ export default function BodyCompositionView({ checkups }) {
     );
   }
 
-  // 성별·신장 기반 인바디 표준 범위 계산
   const latestHeight =
     activeEntry.values.HEIGHT ||
     [...timeline].reverse().find((t) => t.values.HEIGHT)?.values.HEIGHT ||
@@ -328,7 +396,6 @@ export default function BodyCompositionView({ checkups }) {
   const stdMuscle = Number((stdWeight * (gender === 'female' ? 0.36 : 0.45)).toFixed(1));
   const stdFat = Number((stdWeight * (gender === 'female' ? 0.23 : 0.15)).toFixed(1));
 
-  // 인바디 C / I / D 체형 분석 (체중·골격근량·체지방량 3종이 있을 때)
   const wVal = activeEntry.values.WEIGHT;
   const mVal = activeEntry.values.SKELETAL_MUSCLE;
   const fVal = activeEntry.values.BODY_FAT_MASS;
@@ -359,7 +426,6 @@ export default function BodyCompositionView({ checkups }) {
     }
   }
 
-  // 체성분 수동 입력 모달 열기
   const openEditModal = () => {
     const initial = {};
     for (const spec of BODY_SPECS) {
@@ -370,7 +436,6 @@ export default function BodyCompositionView({ checkups }) {
     setShowEditModal(true);
   };
 
-  // 입력한 체성분 수치를 로컬 DB(IndexedDB)에 저장
   const handleSaveManualBody = async () => {
     const target = await db.checkups.get(activeEntry.id);
     if (!target) return;
@@ -382,7 +447,9 @@ export default function BodyCompositionView({ checkups }) {
       const num = rawStr === '' ? null : Number(rawStr);
       if (rawStr !== '' && !Number.isFinite(num)) continue;
 
-      const existingIdx = nextMetrics.findIndex((m) => spec.match(m));
+      const existingItem = findMetricBySpec(nextMetrics, spec);
+      const existingIdx = existingItem ? nextMetrics.indexOf(existingItem) : -1;
+
       if (num !== null) {
         const entryObj = {
           category: '신체계측',
@@ -411,7 +478,6 @@ export default function BodyCompositionView({ checkups }) {
     setTimeout(() => setSaveNotice(''), 3000);
   };
 
-  // 선택된 지표의 연도별 SVG 추이 그래프 데이터 계산
   const activeChartMeta = CHART_METRICS.find((c) => c.code === chartCode) || CHART_METRICS[0];
   const chartPoints = timeline
     .map((t) => ({
@@ -451,7 +517,6 @@ export default function BodyCompositionView({ checkups }) {
     .map((p, idx) => `${getX(idx).toFixed(1)},${getY(p.val).toFixed(1)}`)
     .join(' ');
 
-  // 상단 4대 요약 카드 (체중 · 골격근량 · 체지방률 · BMI)
   const heroSpecs = ['WEIGHT', 'SKELETAL_MUSCLE', 'BODY_FAT_PERCENT', 'BMI'];
   const missingInbody =
     activeEntry.values.SKELETAL_MUSCLE === null &&
@@ -482,7 +547,6 @@ export default function BodyCompositionView({ checkups }) {
           </button>
         </div>
 
-        {/* 연도 선택 칩 (최신순) */}
         <div className="flex flex-wrap gap-1.5">
           {[...timeline].reverse().map((t) => {
             const isSelected = t.id === activeEntry.id;
@@ -509,14 +573,15 @@ export default function BodyCompositionView({ checkups }) {
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
             <span>
-              {activeEntry.year}년 PDF에 골격근량·체지방 데이터가 포함되어 있지 않습니다. 우측 상단{' '}
-              <strong>[인바디 입력·수정]</strong>을 눌러 추가하면 C·I·D 체형 분석까지 바로 표시됩니다.
+              {activeEntry.year}년 기록에 골격근량·체지방 데이터가 없습니다. 해당 연도 PDF를{' '}
+              <strong>[PDF추가]에서 재분석</strong>하거나 우측 상단{' '}
+              <strong>[인바디 입력·수정]</strong>으로 바로 보완할 수 있습니다.
             </span>
           </div>
         )}
       </section>
 
-      {/* 2. 핵심 4대 지표 카드 (전년 대비 변화량 표시) */}
+      {/* 2. 핵심 4대 지표 카드 */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         {heroSpecs.map((code) => {
           const spec = BODY_SPECS.find((s) => s.code === code);
@@ -594,7 +659,6 @@ export default function BodyCompositionView({ checkups }) {
           <span className="text-[11px] text-slate-400">신장 {latestHeight}cm 기준</span>
         </div>
 
-        {/* C / I / D 체형 판정 배지 */}
         {bodyShape && (
           <div className={`border rounded-xl p-3 space-y-0.5 ${bodyShape.tone}`}>
             <div className="flex items-center gap-1.5 text-xs font-extrabold">
@@ -614,7 +678,15 @@ export default function BodyCompositionView({ checkups }) {
             stdMax={stdWeight * 1.15}
             maxScale={stdWeight * 1.6}
             isHigherBetter={false}
-            onInfo={() => setInfoModalItem({ code: 'WEIGHT', name: '체중', category: '신체계측', displayValue: activeEntry.values.WEIGHT ?? '-', unit: 'kg' })}
+            onInfo={() =>
+              setInfoModalItem({
+                code: 'WEIGHT',
+                name: '체중',
+                category: '신체계측',
+                displayValue: activeEntry.values.WEIGHT ?? '-',
+                unit: 'kg',
+              })
+            }
           />
           <InBodyGaugeBar
             label="골격근량"
@@ -625,7 +697,15 @@ export default function BodyCompositionView({ checkups }) {
             stdMax={stdMuscle * 1.1}
             maxScale={stdMuscle * 1.45}
             isHigherBetter={true}
-            onInfo={() => setInfoModalItem({ code: 'SKELETAL_MUSCLE', name: '골격근량', category: '신체계측', displayValue: activeEntry.values.SKELETAL_MUSCLE ?? '-', unit: 'kg' })}
+            onInfo={() =>
+              setInfoModalItem({
+                code: 'SKELETAL_MUSCLE',
+                name: '골격근량',
+                category: '신체계측',
+                displayValue: activeEntry.values.SKELETAL_MUSCLE ?? '-',
+                unit: 'kg',
+              })
+            }
           />
           <InBodyGaugeBar
             label="체지방량"
@@ -636,7 +716,15 @@ export default function BodyCompositionView({ checkups }) {
             stdMax={stdFat * 1.6}
             maxScale={stdFat * 2.6}
             isHigherBetter={false}
-            onInfo={() => setInfoModalItem({ code: 'BODY_FAT_MASS', name: '체지방량', category: '신체계측', displayValue: activeEntry.values.BODY_FAT_MASS ?? '-', unit: 'kg' })}
+            onInfo={() =>
+              setInfoModalItem({
+                code: 'BODY_FAT_MASS',
+                name: '체지방량',
+                category: '신체계측',
+                displayValue: activeEntry.values.BODY_FAT_MASS ?? '-',
+                unit: 'kg',
+              })
+            }
           />
           <div className="border-t border-slate-100 pt-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
             <InBodyGaugeBar
@@ -648,7 +736,15 @@ export default function BodyCompositionView({ checkups }) {
               stdMax={22.9}
               maxScale={34}
               isHigherBetter={false}
-              onInfo={() => setInfoModalItem({ code: 'BMI', name: '체질량지수(BMI)', category: '신체계측', displayValue: activeEntry.values.BMI ?? '-', unit: 'kg/m²' })}
+              onInfo={() =>
+                setInfoModalItem({
+                  code: 'BMI',
+                  name: '체질량지수(BMI)',
+                  category: '신체계측',
+                  displayValue: activeEntry.values.BMI ?? '-',
+                  unit: 'kg/m²',
+                })
+              }
             />
             <InBodyGaugeBar
               label="체지방률"
@@ -659,7 +755,15 @@ export default function BodyCompositionView({ checkups }) {
               stdMax={gender === 'female' ? 28 : 20}
               maxScale={42}
               isHigherBetter={false}
-              onInfo={() => setInfoModalItem({ code: 'BODY_FAT_PERCENT', name: '체지방률', category: '신체계측', displayValue: activeEntry.values.BODY_FAT_PERCENT ?? '-', unit: '%' })}
+              onInfo={() =>
+                setInfoModalItem({
+                  code: 'BODY_FAT_PERCENT',
+                  name: '체지방률',
+                  category: '신체계측',
+                  displayValue: activeEntry.values.BODY_FAT_PERCENT ?? '-',
+                  unit: '%',
+                })
+              }
             />
             <InBodyGaugeBar
               label="허리둘레"
@@ -670,7 +774,15 @@ export default function BodyCompositionView({ checkups }) {
               stdMax={gender === 'female' ? 84.9 : 89.9}
               maxScale={115}
               isHigherBetter={false}
-              onInfo={() => setInfoModalItem({ code: 'WAIST', name: '허리둘레', category: '신체계측', displayValue: activeEntry.values.WAIST ?? '-', unit: 'cm' })}
+              onInfo={() =>
+                setInfoModalItem({
+                  code: 'WAIST',
+                  name: '허리둘레',
+                  category: '신체계측',
+                  displayValue: activeEntry.values.WAIST ?? '-',
+                  unit: 'cm',
+                })
+              }
             />
             <InBodyGaugeBar
               label="내장지방 레벨"
@@ -681,7 +793,15 @@ export default function BodyCompositionView({ checkups }) {
               stdMax={9}
               maxScale={20}
               isHigherBetter={false}
-              onInfo={() => setInfoModalItem({ code: 'VISCERAL_FAT', name: '내장지방', category: '신체계측', displayValue: activeEntry.values.VISCERAL_FAT ?? '-', unit: '레벨' })}
+              onInfo={() =>
+                setInfoModalItem({
+                  code: 'VISCERAL_FAT',
+                  name: '내장지방레벨',
+                  category: '신체계측',
+                  displayValue: activeEntry.values.VISCERAL_FAT ?? '-',
+                  unit: '레벨',
+                })
+              }
             />
           </div>
         </div>
@@ -786,7 +906,7 @@ export default function BodyCompositionView({ checkups }) {
           </svg>
         ) : (
           <div className="bg-slate-50 rounded-xl p-5 text-center text-xs text-slate-400">
-            선택한 <strong>{activeChartMeta.label}</strong> 기록이 아직 없습니다. 상단 [인바디 입력·수정]에서 추가해 보세요.
+            선택한 <strong>{activeChartMeta.label}</strong> 기록이 아직 없습니다. 해당 연도 PDF를 재분석하거나 상단 [인바디 입력·수정]에서 추가해 보세요.
           </div>
         )}
       </section>
