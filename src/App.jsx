@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Bell,
   Calendar,
-  TrendingUp,
+  Activity,
   GitCompare,
   FilePlus,
   Database,
@@ -15,14 +15,14 @@ import {
 import { db, seedSampleData, clearAllData } from './db/database';
 import ScheduleAlerts from './components/ScheduleAlerts';
 import YearlyView from './components/YearlyView';
-import TrendChart from './components/TrendChart';
+import BodyCompositionView from './components/BodyCompositionView';
 import CompareView from './components/CompareView';
 import PdfUploader from './components/PdfUploader';
 
 const TABS = [
   { id: 'home', label: '홈·알림', icon: Bell },
   { id: 'yearly', label: '연도별', icon: Calendar },
-  { id: 'trends', label: '항목추이', icon: TrendingUp },
+  { id: 'body', label: '체성분', icon: Activity },
   { id: 'compare', label: '연도비교', icon: GitCompare },
   { id: 'upload', label: 'PDF추가', icon: FilePlus },
 ];
@@ -57,7 +57,6 @@ export default function App() {
     }
   };
 
-  // 체크박스로 선택한 연도만 부분 삭제
   const handleDeleteSelected = async () => {
     if (selectedIds.length === 0) return;
     if (window.confirm(`선택한 ${selectedIds.length}개 연도의 검진 기록을 삭제할까요?`)) {
@@ -69,7 +68,6 @@ export default function App() {
     }
   };
 
-  // 특정 연도 1건 즉시 삭제
   const handleDeleteOne = async (item) => {
     const label = `${item.meta?.year || ''}년 (${item.meta?.hospital || '검진기관 미상'})`;
     if (window.confirm(`${label} 기록을 삭제할까요?`)) {
@@ -78,7 +76,6 @@ export default function App() {
     }
   };
 
-  // 전체 일괄 삭제
   const handleClearAll = async () => {
     if (window.confirm('저장된 모든 연도의 검진 기록을 일괄 삭제할까요?')) {
       await clearAllData();
@@ -118,13 +115,13 @@ export default function App() {
         </div>
       </header>
 
-      {/* 메인 콘텐츠 영역 (폴드8 와이드 펼침 시 전체 폭 활용) */}
+      {/* 메인 콘텐츠 영역 */}
       <main className="flex-1 w-full max-w-5xl mx-auto p-4 sm:px-6 pb-24">
         {activeTab === 'home' && (
           <ScheduleAlerts checkups={checkups} onNavigate={setActiveTab} />
         )}
         {activeTab === 'yearly' && <YearlyView checkups={checkups} />}
-        {activeTab === 'trends' && <TrendChart checkups={checkups} />}
+        {activeTab === 'body' && <BodyCompositionView checkups={checkups} />}
         {activeTab === 'compare' && <CompareView checkups={checkups} />}
         {activeTab === 'upload' && (
           <PdfUploader checkups={checkups} onSaved={() => setActiveTab('yearly')} />
@@ -156,7 +153,6 @@ export default function App() {
               </div>
             ) : (
               <>
-                {/* 전체 선택 바 */}
                 <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
                   <button
                     onClick={toggleSelectAll}
@@ -177,7 +173,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* 연도별 목록 */}
                 <div className="overflow-y-auto divide-y divide-slate-100 flex-1">
                   {checkups.map((item) => {
                     const checked = selectedIds.includes(item.id);
@@ -223,7 +218,6 @@ export default function App() {
                   })}
                 </div>
 
-                {/* 하단 선택 삭제 실행 버튼 */}
                 <div className="p-3 border-t border-slate-200 bg-white flex gap-2">
                   <button
                     onClick={() => setShowDeleteModal(false)}
@@ -245,7 +239,7 @@ export default function App() {
         </div>
       )}
 
-      {/* 하단 모바일·태블릿 반응형 내비게이션 바 */}
+      {/* 하단 반응형 내비게이션 바 */}
       <nav className="fixed bottom-0 left-0 right-0 w-full bg-white border-t border-slate-200 px-2 py-2 z-20">
         <div className="max-w-5xl mx-auto flex justify-around">
           {TABS.map((tab) => {

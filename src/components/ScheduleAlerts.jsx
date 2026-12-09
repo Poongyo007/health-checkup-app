@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Bell,
@@ -12,8 +12,11 @@ import {
   Minus,
   Plus,
   FilePlus,
+  Info,
+  ArrowDown,
 } from 'lucide-react';
 import { db } from '../db/database';
+import MetricInfoModal from './MetricInfoModal';
 
 // 나이·성별·소견 기반 권장 주기 계산 엔진 (대한민국 건강검진 일반 기준)
 function getRecommendedGuideline(proc, age, gender) {
@@ -28,7 +31,6 @@ function getRecommendedGuideline(proc, age, gender) {
   const ageLabel = age !== null ? `만 ${age}세 ${genderLabel}` : `${genderLabel} 기본`;
   const hasAge = age !== null;
 
-  // 1. 위내시경
   if (text.includes('위내시경') || text.includes('위장') || text.includes('gastro')) {
     if (clinical.includes('추적') || clinical.includes('궤양') || clinical.includes('장상피')) {
       return { years: 1, reason: `${ageLabel} · 소견 추적관찰 권장` };
@@ -39,7 +41,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 3, reason: `${ageLabel} · 40세 미만 일반 권장` };
   }
 
-  // 2. 대장내시경
   if (text.includes('대장') || text.includes('colon')) {
     if (clinical.includes('용종') || clinical.includes('선종') || clinical.includes('절제')) {
       return { years: 3, reason: `${ageLabel} · 용종·선종 추적 권장` };
@@ -50,7 +51,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 5, reason: `${ageLabel} · 무증상 정상 기준` };
   }
 
-  // 3. 상복부·간 초음파
   if (text.includes('복부') || text.includes('간초음파') || text.includes('abdomen') || text.includes('liver')) {
     if (!hasAge || age >= 40 || clinical.includes('지방간') || clinical.includes('낭종') || clinical.includes('담석') || clinical.includes('결절')) {
       return { years: 1, reason: `${ageLabel} · 정기 추적 권장` };
@@ -58,7 +58,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 2, reason: `${ageLabel} · 40세 미만 정상 기준` };
   }
 
-  // 4. 경동맥 초음파
   if (text.includes('경동맥') || text.includes('carotid')) {
     if (clinical.includes('협착') || clinical.includes('플라크') || clinical.includes('동맥경화') || (hasAge && age >= 50)) {
       return { years: 1, reason: `${ageLabel} · 혈관 집중 관리 권장` };
@@ -69,7 +68,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 3, reason: `${ageLabel} · 40세 미만 기본 기준` };
   }
 
-  // 5. 갑상선 초음파
   if (text.includes('갑상선') || text.includes('thyroid')) {
     if (clinical.includes('결절') || clinical.includes('낭종') || clinical.includes('추적')) {
       return { years: 1, reason: `${ageLabel} · 결절·낭종 추적 권장` };
@@ -77,7 +75,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 2, reason: `${ageLabel} · 일반 정기 권장` };
   }
 
-  // 6. 전립선 초음파
   if (text.includes('전립선') || text.includes('prostate')) {
     if (gender === 'female') {
       return { years: null, reason: '남성 전용 검진 항목' };
@@ -88,7 +85,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 2, reason: `${ageLabel} · 40대 이하 예방 권장` };
   }
 
-  // 7. 유방 촬영·초음파
   if (text.includes('유방') || text.includes('mammo') || text.includes('breast')) {
     if (gender === 'male') {
       return { years: null, reason: '여성 전용 검진 항목' };
@@ -99,7 +95,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 2, reason: `${ageLabel} · 국가암검진 기준(만 40세↑)` };
   }
 
-  // 8. 자궁경부암·부인과 초음파
   if (text.includes('자궁') || text.includes('난소') || text.includes('부인과') || text.includes('cervic') || text.includes('pelvic')) {
     if (gender === 'male') {
       return { years: null, reason: '여성 전용 검진 항목' };
@@ -107,7 +102,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 2, reason: `${ageLabel} · 국가암검진 기준(만 20세↑)` };
   }
 
-  // 9. 저선량 흉부 CT
   if (text.includes('흉부 ct') || text.includes('흉부ct') || text.includes('폐 ct') || text.includes('chest_ct') || text.includes('chest ct')) {
     if (clinical.includes('결절') || clinical.includes('추적')) {
       return { years: 1, reason: `${ageLabel} · 폐결절 추적 권장` };
@@ -118,7 +112,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 3, reason: `${ageLabel} · 40세 미만 기준` };
   }
 
-  // 10. 뇌 MRI / MRA / 뇌 CT
   if (text.includes('뇌') || text.includes('brain') || text.includes('mra') || text.includes('mri')) {
     if (clinical.includes('동맥류') || clinical.includes('협착') || clinical.includes('추적')) {
       return { years: 1, reason: `${ageLabel} · 이상 소견 추적 권장` };
@@ -129,7 +122,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 5, reason: `${ageLabel} · 정상 소견 예방 기준` };
   }
 
-  // 11. 골밀도 검사
   if (text.includes('골밀도') || text.includes('bmd') || text.includes('dexa')) {
     if (clinical.includes('골다공') || clinical.includes('골감소')) {
       return { years: 1, reason: `${ageLabel} · 골감소·골다공증 추적` };
@@ -140,7 +132,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 3, reason: `${ageLabel} · 일반 예방 권장` };
   }
 
-  // 12. 심장 초음파 / 관상동맥 CT
   if (text.includes('심장') || text.includes('관상동맥') || text.includes('echo') || text.includes('coronary')) {
     if (clinical.includes('석회화') || clinical.includes('협착') || clinical.includes('추적')) {
       return { years: 1, reason: `${ageLabel} · 심혈관 추적 권장` };
@@ -151,7 +142,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 5, reason: `${ageLabel} · 45세 미만 기준` };
   }
 
-  // 13. 흉부 X-ray / 심전도 / 안저·안과
   if (
     text.includes('x-ray') ||
     text.includes('엑스레이') ||
@@ -167,7 +157,6 @@ function getRecommendedGuideline(proc, age, gender) {
     return { years: 2, reason: `${ageLabel} · 기본 검진 권장` };
   }
 
-  // 14. 기타 일반 검사 항목
   if (!hasAge || age >= 40) {
     return { years: 1, reason: `${ageLabel} · 일반 정기 검진 권장` };
   }
@@ -184,6 +173,11 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
 
   const [editingKey, setEditingKey] = useState(null);
   const [editValue, setEditValue] = useState(1);
+  const [highlightGroup, setHighlightGroup] = useState(null); // 'due' | 'upcoming' | null
+  const [infoModalItem, setInfoModalItem] = useState(null);
+
+  const cardRefs = useRef({});
+  const highlightTimerRef = useRef(null);
 
   useEffect(() => {
     if (savedProfileRow?.value) {
@@ -196,26 +190,16 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
     }
   }, [savedProfileRow]);
 
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
   const parsedBirthYear = Number(birthYearInput);
   const validBirthYear =
     parsedBirthYear >= 1920 && parsedBirthYear <= currentYear ? parsedBirthYear : null;
   const userAge = validBirthYear ? currentYear - validBirthYear : null;
-
-  const handleSaveProfile = async () => {
-    if (birthYearInput && !validBirthYear) {
-      setProfileMsg('출생연도를 4자리 숫자(예: 1985)로 입력해 주세요.');
-      return;
-    }
-    await db.settings.put({
-      key: 'userProfile',
-      value: {
-        birthYear: validBirthYear || null,
-        gender: genderInput,
-      },
-    });
-    setProfileMsg('프로필이 저장되어 권장 주기가 자동 갱신되었습니다.');
-    setTimeout(() => setProfileMsg(''), 2500);
-  };
 
   // 각 검사 항목별 가장 최신 이력 집계
   const scheduleItems = useMemo(() => {
@@ -255,7 +239,62 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
     });
   }, [checkups, currentYear]);
 
-  // 특정 항목의 검진 주기 업데이트 (직접 수정 / 권장 주기 적용 공용)
+  // 프로필 저장 + 전 항목 나이·성별 권장 주기 자동 일괄 반영
+  const handleSaveProfile = async () => {
+    if (birthYearInput && !validBirthYear) {
+      setProfileMsg('출생연도를 4자리 숫자(예: 1984)로 입력해 주세요.');
+      return;
+    }
+
+    await db.settings.put({
+      key: 'userProfile',
+      value: {
+        birthYear: validBirthYear || null,
+        gender: genderInput,
+      },
+    });
+
+    const updatesByCheckup = new Map();
+    let updatedCount = 0;
+
+    for (const item of scheduleItems) {
+      const rec = getRecommendedGuideline(item.proc, userAge, genderInput);
+      if (rec.years !== null) {
+        if (!updatesByCheckup.has(item.checkupId)) {
+          updatesByCheckup.set(item.checkupId, []);
+        }
+        updatesByCheckup.get(item.checkupId).push({
+          procIndex: item.procIndex,
+          intervalYears: rec.years,
+          nextDueYear: item.lastYear + rec.years,
+        });
+        updatedCount += 1;
+      }
+    }
+
+    for (const [checkupId, patches] of updatesByCheckup.entries()) {
+      const target = await db.checkups.get(checkupId);
+      if (!target || !Array.isArray(target.procedures)) continue;
+      const patchMap = new Map(patches.map((p) => [p.procIndex, p]));
+      const nextProcedures = target.procedures.map((proc, idx) => {
+        const patch = patchMap.get(idx);
+        return patch
+          ? { ...proc, intervalYears: patch.intervalYears, nextDueYear: patch.nextDueYear }
+          : proc;
+      });
+      await db.checkups.update(checkupId, { procedures: nextProcedures });
+    }
+
+    setEditingKey(null);
+    setProfileMsg(
+      updatedCount > 0
+        ? `기준 저장 완료 · ${updatedCount}개 항목이 권장 주기로 자동 변경되었습니다.`
+        : '나이·성별 기준이 저장되었습니다.'
+    );
+    setTimeout(() => setProfileMsg(''), 3500);
+  };
+
+  // 특정 항목의 검진 주기 업데이트 (직접 수정 / 개별 권장 적용 공용)
   const handleUpdateInterval = async (item, newInterval) => {
     const safeInterval = Math.max(1, Math.min(10, Number(newInterval) || 1));
     const target = await db.checkups.get(item.checkupId);
@@ -272,6 +311,27 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
 
     await db.checkups.update(item.checkupId, { procedures: updatedProcedures });
     setEditingKey(null);
+  };
+
+  // 올해 필요·경과 / 내년 예정 요약 카드 클릭 시 해당 항목으로 부드럽게 스크롤 이동
+  const scrollToGroup = (group) => {
+    const targetItem =
+      group === 'due'
+        ? scheduleItems.find((item) => item.nextDueYear <= currentYear)
+        : scheduleItems.find((item) => item.nextDueYear === currentYear + 1);
+
+    if (!targetItem) return;
+
+    const el = cardRefs.current[targetItem.key];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    setHighlightGroup(group);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightGroup(null);
+    }, 2800);
   };
 
   const dueCount = scheduleItems.filter((item) => item.nextDueYear <= currentYear).length;
@@ -302,7 +362,7 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
             inputMode="numeric"
             value={birthYearInput}
             onChange={(e) => setBirthYearInput(e.target.value)}
-            placeholder="출생연도 (예: 1985)"
+            placeholder="출생연도 (예: 1984)"
             className="flex-1 min-w-[130px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:border-blue-500"
           />
 
@@ -332,36 +392,71 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
             onClick={handleSaveProfile}
             className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1 shrink-0"
           >
-            <Save className="w-3.5 h-3.5" /> 저장
+            <Save className="w-3.5 h-3.5" /> 저장 · 자동적용
           </button>
         </div>
 
         <p className="text-[11px] text-slate-500">
-          출생연도와 성별을 저장하면 각 검진 항목마다{' '}
-          <strong className="text-red-600">권장 추천 주기(빨간색)</strong>가 자동 계산됩니다.
+          저장 버튼을 누르면 모든 검진 항목이{' '}
+          <strong className="text-red-600">권장 추천 주기</strong>로 자동 변경됩니다. (개별 직접 수정도 가능)
         </p>
         {profileMsg && <p className="text-xs text-emerald-600 font-semibold">{profileMsg}</p>}
       </section>
 
-      {/* 2. 요약 배너 */}
+      {/* 2. 요약 배너 (클릭 시 해당 항목으로 자동 스크롤 이동) */}
       {checkups.length > 0 && (
         <div className="grid grid-cols-2 gap-2.5">
-          <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-xs">
-            <div className="text-[11px] font-semibold text-slate-500">올해 검진 필요·경과</div>
-            <div className="mt-1 flex items-baseline gap-1">
-              <span className={`text-2xl font-extrabold ${dueCount > 0 ? 'text-red-600' : 'text-slate-900'}`}>
-                {dueCount}
-              </span>
-              <span className="text-xs text-slate-500">건</span>
+          <button
+            type="button"
+            onClick={() => scrollToGroup('due')}
+            disabled={dueCount === 0}
+            className={`text-left bg-white rounded-2xl p-3.5 border shadow-xs transition-all ${
+              dueCount > 0
+                ? 'border-red-200 hover:border-red-400 hover:bg-red-50/40 active:scale-[0.98] cursor-pointer'
+                : 'border-slate-200 opacity-75 cursor-default'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-slate-500">올해 검진 필요·경과</span>
+              {dueCount > 0 && <ArrowDown className="w-3.5 h-3.5 text-red-500" />}
             </div>
-          </div>
-          <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-xs">
-            <div className="text-[11px] font-semibold text-slate-500">내년({currentYear + 1}년) 예정</div>
-            <div className="mt-1 flex items-baseline gap-1">
-              <span className="text-2xl font-extrabold text-blue-600">{upcomingCount}</span>
-              <span className="text-xs text-slate-500">건</span>
+            <div className="mt-1 flex items-baseline justify-between gap-1">
+              <div className="flex items-baseline gap-1">
+                <span className={`text-2xl font-extrabold ${dueCount > 0 ? 'text-red-600' : 'text-slate-900'}`}>
+                  {dueCount}
+                </span>
+                <span className="text-xs text-slate-500">건</span>
+              </div>
+              {dueCount > 0 && (
+                <span className="text-[10px] font-bold text-red-500">눌러서 이동</span>
+              )}
             </div>
-          </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => scrollToGroup('upcoming')}
+            disabled={upcomingCount === 0}
+            className={`text-left bg-white rounded-2xl p-3.5 border shadow-xs transition-all ${
+              upcomingCount > 0
+                ? 'border-blue-200 hover:border-blue-400 hover:bg-blue-50/40 active:scale-[0.98] cursor-pointer'
+                : 'border-slate-200 opacity-75 cursor-default'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-slate-500">내년({currentYear + 1}년) 예정</span>
+              {upcomingCount > 0 && <ArrowDown className="w-3.5 h-3.5 text-blue-500" />}
+            </div>
+            <div className="mt-1 flex items-baseline justify-between gap-1">
+              <div className="flex items-baseline gap-1">
+                <span className="text-2xl font-extrabold text-blue-600">{upcomingCount}</span>
+                <span className="text-xs text-slate-500">건</span>
+              </div>
+              {upcomingCount > 0 && (
+                <span className="text-[10px] font-bold text-blue-500">눌러서 이동</span>
+              )}
+            </div>
+          </button>
         </div>
       )}
 
@@ -396,14 +491,18 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
             <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
               <Calendar className="w-3.5 h-3.5" /> 항목별 검진 주기 관리 ({scheduleItems.length}건)
             </h3>
-            <span className="text-[11px] text-slate-400">직접 수정 또는 권장 주기 적용</span>
+            <span className="text-[11px] text-slate-400">항목명 클릭 시 설명 보기</span>
           </div>
 
           {scheduleItems.map((item) => {
             const yearsLeft = item.nextDueYear - currentYear;
             const isOverdue = yearsLeft < 0;
             const isDueNow = yearsLeft === 0;
+            const isUpcoming = yearsLeft === 1;
             const isEditing = editingKey === item.key;
+
+            const isHighlightedDue = highlightGroup === 'due' && (isOverdue || isDueNow);
+            const isHighlightedUpcoming = highlightGroup === 'upcoming' && isUpcoming;
 
             const rec = getRecommendedGuideline(item.proc, userAge, genderInput);
             const hasDiffFromRec = rec.years !== null && rec.years !== item.intervalYears;
@@ -411,19 +510,35 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
             return (
               <div
                 key={item.key}
-                className={`bg-white rounded-2xl p-4 border shadow-xs space-y-2.5 ${
-                  isOverdue || isDueNow ? 'border-red-200' : 'border-slate-200'
+                ref={(el) => {
+                  if (el) cardRefs.current[item.key] = el;
+                }}
+                className={`bg-white rounded-2xl p-4 border shadow-xs space-y-2.5 transition-all duration-300 ${
+                  isHighlightedDue
+                    ? 'border-red-500 ring-2 ring-red-400 bg-red-50/30'
+                    : isHighlightedUpcoming
+                    ? 'border-blue-500 ring-2 ring-blue-400 bg-blue-50/30'
+                    : isOverdue || isDueNow
+                    ? 'border-red-200'
+                    : 'border-slate-200'
                 }`}
               >
-                {/* 상단: 검사명 & 기한 상태 배지 */}
+                {/* 상단: 검사명(클릭 시 설명 팝업) & 기한 상태 배지 */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setInfoModalItem(item.proc)}
+                      className="flex items-center gap-1.5 flex-wrap text-left group"
+                    >
                       <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-semibold">
                         {item.proc.category || '영상'}
                       </span>
-                      <span className="text-sm font-bold text-slate-900">{item.proc.name}</span>
-                    </div>
+                      <span className="text-sm font-bold text-slate-900 group-hover:text-blue-600 underline decoration-slate-300 underline-offset-2">
+                        {item.proc.name}
+                      </span>
+                      <Info className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 shrink-0" />
+                    </button>
                     <p className="text-[11px] text-slate-500 mt-0.5">
                       최근 검진: {item.lastYear}년 ({item.hospital})
                     </p>
@@ -437,7 +552,7 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-red-100 text-red-700 shrink-0">
                       <Bell className="w-3 h-3" /> 올해 검진
                     </span>
-                  ) : yearsLeft === 1 ? (
+                  ) : isUpcoming ? (
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 shrink-0">
                       <Clock className="w-3 h-3" /> 내년({item.nextDueYear}년)
                     </span>
@@ -506,7 +621,7 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
                   )}
                 </div>
 
-                {/* 직접 수정 펼침 패널 (빠른 선택 + 1~10년 자유 조절) */}
+                {/* 직접 수정 펼침 패널 */}
                 {isEditing && (
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
@@ -564,6 +679,9 @@ export default function ScheduleAlerts({ checkups, onNavigate }) {
           })}
         </section>
       )}
+
+      {/* 항목 상세 설명 팝업 */}
+      <MetricInfoModal item={infoModalItem} onClose={() => setInfoModalItem(null)} />
     </div>
   );
 }

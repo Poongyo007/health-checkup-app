@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { Browser } from '@capacitor/browser';
 import {
   FileUp,
   Key,
@@ -17,15 +18,19 @@ import {
   FileText,
   ExternalLink,
   RefreshCw,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { db, exportBackupJson } from '../db/database';
 import { parseCheckupPdf, fetchAvailableModels } from '../services/geminiParser';
+
+const API_KEY_PAGE_URL = 'https://aistudio.google.com/apikey';
 
 const DEFAULT_MODELS = [
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (기본)' },
 ];
 
-const DEPRECATED_MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro'];
+const DEPRECATED_MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-4-argon'];
 
 export default function PdfUploader({ checkups, onSaved }) {
   const savedKeyRow = useLiveQuery(() => db.settings.get('geminiApiKey'), []);
@@ -40,6 +45,7 @@ export default function PdfUploader({ checkups, onSaved }) {
   const [autoFallback, setAutoFallback] = useState(true);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [keySavedMsg, setKeySavedMsg] = useState('');
+  const [urlCopied, setUrlCopied] = useState(false);
 
   const [selectedFile, setSelectedFile] = useState(null);
   const [pdfPassword, setPdfPassword] = useState('');
@@ -97,6 +103,26 @@ export default function PdfUploader({ checkups, onSaved }) {
     model === 'custom'
       ? customModel.trim() || availableModels[0]?.id || 'gemini-3.5-flash-lite'
       : model;
+
+  // Capacitor WebView에서도 첫 페이지로 돌아가지 않고 외부 브라우저로 열기
+  const handleOpenApiKeyPage = async () => {
+    try {
+      await Browser.open({ url: API_KEY_PAGE_URL });
+    } catch {
+      window.open(API_KEY_PAGE_URL, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  // 예비용 주소 복사 기능
+  const handleCopyApiKeyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(API_KEY_PAGE_URL);
+      setUrlCopied(true);
+      setTimeout(() => setUrlCopied(false), 2000);
+    } catch {
+      window.prompt('아래 주소를 복사해 브라우저에 붙여넣으세요:', API_KEY_PAGE_URL);
+    }
+  };
 
   const handleRefreshModels = async () => {
     setErrorMsg('');
@@ -300,7 +326,7 @@ export default function PdfUploader({ checkups, onSaved }) {
       <section className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-            <Key className="w-4 h-4 text-blue-600"/> Gemini API 설정
+            <Key className="w-4 h-4 text-blue-600" /> Gemini API 설정
           </h2>
           <span
             className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
@@ -325,7 +351,7 @@ export default function PdfUploader({ checkups, onSaved }) {
               onClick={() => setShowKey((v) => !v)}
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
             >
-              {showKey ? <EyeOff className="w-4 h-4"/> : <Eye className="w-4 h-4"/>}
+              {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
           </div>
 
@@ -381,16 +407,33 @@ export default function PdfUploader({ checkups, onSaved }) {
             <span>503 서버 혼잡 시 재시도(3회) 및 다른 가용 모델로 자동 전환</span>
           </label>
 
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
+          {/* 외부 브라우저 키 발급 버튼 + 링크 복사 */}
+          <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-slate-400">
             <span>키는 내 기기 내부에만 저장됩니다.</span>
-            <a
-              href="[https://aistudio.google.com/apikey](https://aistudio.google.com/apikey)"
-              target="_blank"
-              rel="noreferrer"
-              className="text-blue-600 font-semibold flex items-center gap-0.5 hover:underline"
-            >
-              키 발급 <ExternalLink className="w-3 h-3"/>
-            </a>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyApiKeyUrl}
+                className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg font-semibold flex items-center gap-1"
+              >
+                {urlCopied ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-600" /> 복사됨
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" /> 주소복사
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenApiKeyPage}
+                className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg font-bold flex items-center gap-1"
+              >
+                키 발급 <ExternalLink className="w-3 h-3" />
+              </button>
+            </div>
           </div>
           {keySavedMsg && <p className="text-xs text-emerald-600 font-semibold">{keySavedMsg}</p>}
         </div>
@@ -399,7 +442,7 @@ export default function PdfUploader({ checkups, onSaved }) {
       {/* 2. PDF 업로드 및 분석 실행 카드 */}
       <section className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-3">
         <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-          <FileUp className="w-4 h-4 text-blue-600"/> 건강검진 PDF 자동 분석
+          <FileUp className="w-4 h-4 text-blue-600" /> 건강검진 PDF 자동 분석
         </h2>
 
         <label className="block border-2 border-dashed border-slate-300 hover:border-blue-400 rounded-xl p-5 text-center cursor-pointer transition-colors bg-slate-50/70">
@@ -412,7 +455,7 @@ export default function PdfUploader({ checkups, onSaved }) {
           />
           {selectedFile ? (
             <div className="space-y-1">
-              <FileText className="w-7 h-7 text-blue-600 mx-auto"/>
+              <FileText className="w-7 h-7 text-blue-600 mx-auto" />
               <p className="text-sm font-bold text-slate-900 break-all">{selectedFile.name}</p>
               <p className="text-xs text-slate-500">
                 크기: {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB (클릭하여 변경)
@@ -420,7 +463,7 @@ export default function PdfUploader({ checkups, onSaved }) {
             </div>
           ) : (
             <div className="space-y-1">
-              <FileUp className="w-7 h-7 text-slate-400 mx-auto"/>
+              <FileUp className="w-7 h-7 text-slate-400 mx-auto" />
               <p className="text-sm font-semibold text-slate-700">건강검진 PDF 파일 선택</p>
               <p className="text-xs text-slate-400">일반 PDF 및 비밀번호가 걸린 PDF 모두 지원</p>
             </div>
@@ -430,7 +473,7 @@ export default function PdfUploader({ checkups, onSaved }) {
         {/* 암호 걸린 PDF 비밀번호 입력 옵션 */}
         <div className="space-y-1">
           <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
-            <Lock className="w-3.5 h-3.5 text-slate-400"/>
+            <Lock className="w-3.5 h-3.5 text-slate-400" />
             PDF 비밀번호 <span className="font-normal text-slate-400">(암호 걸린 파일만 입력)</span>
           </label>
           <div className="relative">
@@ -446,7 +489,7 @@ export default function PdfUploader({ checkups, onSaved }) {
               onClick={() => setShowPdfPassword((v) => !v)}
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
             >
-              {showPdfPassword ? <EyeOff className="w-4 h-4"/> : <Eye className="w-4 h-4"/>}
+              {showPdfPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
           </div>
         </div>
@@ -458,12 +501,12 @@ export default function PdfUploader({ checkups, onSaved }) {
         >
           {isAnalyzing ? (
             <>
-              <Loader2 className="w-4 h-4 animate-spin"/>
+              <Loader2 className="w-4 h-4 animate-spin" />
               AI 자동 분석 진행 중... ({elapsedSec}초)
             </>
           ) : (
             <>
-              <Sparkles className="w-4 h-4"/>
+              <Sparkles className="w-4 h-4" />
               AI로 모든 항목 자동 추출하기
             </>
           )}
@@ -477,7 +520,7 @@ export default function PdfUploader({ checkups, onSaved }) {
 
         {errorMsg && (
           <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-3 text-xs flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5"/>
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="break-all">{errorMsg}</span>
           </div>
         )}
@@ -489,7 +532,7 @@ export default function PdfUploader({ checkups, onSaved }) {
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="flex items-center gap-1.5 text-sm font-bold text-blue-700">
-                <CheckCircle2 className="w-4 h-4"/> 추출 완료 · 저장 전 검수
+                <CheckCircle2 className="w-4 h-4" /> 추출 완료 · 저장 전 검수
               </h3>
               {usedModelName && (
                 <p className="text-[11px] text-slate-400 mt-0.5">분석 모델: {usedModelName}</p>
@@ -560,7 +603,7 @@ export default function PdfUploader({ checkups, onSaved }) {
                       onClick={() => removeDraftProcedure(idx)}
                       className="text-slate-400 hover:text-red-500 p-1 shrink-0"
                     >
-                      <Trash2 className="w-3.5 h-3.5"/>
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 ))}
@@ -591,7 +634,7 @@ export default function PdfUploader({ checkups, onSaved }) {
                       onClick={() => removeDraftMetric(idx)}
                       className="text-slate-400 hover:text-red-500"
                     >
-                      <Trash2 className="w-3.5 h-3.5"/>
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
@@ -603,7 +646,7 @@ export default function PdfUploader({ checkups, onSaved }) {
             onClick={handleSaveDraft}
             className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2"
           >
-            <Save className="w-4 h-4"/> 로컬 DB에 최종 저장하기
+            <Save className="w-4 h-4" /> 로컬 DB에 최종 저장하기
           </button>
         </section>
       )}
@@ -623,10 +666,10 @@ export default function PdfUploader({ checkups, onSaved }) {
             disabled={checkups.length === 0}
             className="py-2.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
           >
-            <Download className="w-4 h-4"/> 전체 백업 저장
+            <Download className="w-4 h-4" /> 전체 백업 저장
           </button>
           <label className="py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
-            <Upload className="w-4 h-4"/> 백업 불러오기
+            <Upload className="w-4 h-4" /> 백업 불러오기
             <input
               ref={backupInputRef}
               type="file"
