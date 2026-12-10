@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 // GitHub Actions 워크플로우 이름으로 웹 배포와 APK 빌드를 자동 구분
@@ -13,6 +14,7 @@ export default defineConfig({
   base: basePath,
   plugins: [
     react(),
+    tailwindcss(),
     VitePWA({
       disable: isApkBuild, // APK 내부에서는 Service Worker 캐시 충돌 방지
       registerType: 'autoUpdate', // 코드 수정 배포 시 백그라운드 자동 업데이트
