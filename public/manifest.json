@@ -1,0 +1,18 @@
+{
+  "name": "내 건강검진 수첩",
+  "short_name": "건강검진수첩",
+  "description": "개인 건강검진 PDF 자동 분석 및 연도별·체성분 관리 웹 앱",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
