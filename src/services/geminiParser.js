@@ -2,7 +2,6 @@ import { GoogleGenAI } from '@google/genai';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
-// Vite 번들 및 Capacitor 오프라인 환경에서도 동작하도록 로컬 워커 지정
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const RETRY_DELAYS_MS = [3000, 6000, 12000];
@@ -21,27 +20,170 @@ const EXCLUDED_MODEL_KEYWORDS = [
   'gemini-4-argon',
 ];
 
+const BODY_ONLY_CODES = new Set([
+  'HEIGHT',
+  'WEIGHT',
+  'SKELETAL_MUSCLE',
+  'SMM',
+  'SOFT_LEAN_MASS',
+  'BODY_FAT_MASS',
+  'BFM',
+  'BODY_FAT_PERCENT',
+  'PBF',
+  'BMI',
+  'WAIST',
+  'WHR',
+  'VISCERAL_FAT',
+  'VISCERAL_FAT_LEVEL',
+  'BMR',
+  'TBW',
+  'PROTEIN',
+  'MINERAL',
+  'FFM',
+  'ECW_RATIO',
+  'INBODY_SCORE',
+]);
+
+const CLINICAL_CODES = new Set([
+  'FBS',
+  'GLUCOSE',
+  'FASTING_GLUCOSE',
+  'HBA1C',
+  'LDL',
+  'HDL',
+  'TC',
+  'TOTAL_CHOLESTEROL',
+  'TG',
+  'TRIGLYCERIDE',
+  'AST',
+  'ALT',
+  'GGT',
+  'GTP',
+  'HB',
+  'HEMOGLOBIN',
+  'WBC',
+  'RBC',
+  'PLT',
+  'BP',
+  'SBP',
+  'DBP',
+  'EGFR',
+  'CREATININE',
+  'TSH',
+  'FT4',
+  'URIC_ACID',
+]);
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// 브라우저 File 객체를 순수 Base64 문자열로 변환
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const result = String(reader.result || '');
-      const base64 = result.includes(',') ? result.split(',')[1] : result;
-      resolve(base64);
+      resolve(result.includes(',') ? result.split(',')[1] : result);
     };
-    reader.onerror = () => reject(new Error('PDF 파일을 읽는 중 오류가 발생했습니다.'));
+    reader.onerror = () => reject(new Error('파일을 읽는 중 오류가 발생했습니다.'));
     reader.readAsDataURL(file);
   });
 }
 
-// 암호 걸린 PDF를 로컬에서 해제 (페이지별 하이브리드: 체성분 페이지는 2.2배율 고화질 변환)
+function isPdfFile(file) {
+  if (!file) return false;
+  const type = String(file.type || '').toLowerCase();
+  const name = String(file.name || '').toLowerCase();
+  return type === 'application/pdf' || name.endsWith('.pdf');
+}
+
+function convertImageFileToPart(file, index, total) {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      try {
+        const maxSide = 2200;
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+
+        if (width > maxSide || height > maxSide) {
+          const ratio = Math.min(maxSide / width, maxSide / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+        const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+        canvas.width = 0;
+        canvas.height = 0;
+        URL.revokeObjectURL(objectUrl);
+
+        resolve([
+          {
+            text: `[첨부 결과지 사진 ${index + 1}/${total}: ${file.name} - 문서 종류(종합검진/인바디), 측정 날짜, 모든 수치 정확 판독]`,
+          },
+          { inlineData: { mimeType: 'image/jpeg', data: base64 } },
+        ]);
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        reject(err);
+      }
+    };
+
+    img.onerror = async () => {
+      URL.revokeObjectURL(objectUrl);
+      try {
+        const base64 = await fileToBase64(file);
+        resolve([
+          { text: `[첨부 결과지 이미지 ${index + 1}/${total}: ${file.name}]` },
+          { inlineData: { mimeType: file.type || 'image/jpeg', data: base64 } },
+        ]);
+      } catch (err) {
+        reject(err);
+      }
+    };
+
+    img.src = objectUrl;
+  });
+}
+
+async function checkPdfEncrypted(file) {
+  const arrayBuffer = await file.arrayBuffer();
+  let testDoc = null;
+  try {
+    const loadingTask = pdfjsLib.getDocument({
+      data: new Uint8Array(arrayBuffer.slice(0)),
+    });
+    testDoc = await loadingTask.promise;
+    return false;
+  } catch (err) {
+    if (err?.name === 'PasswordException') {
+      return true;
+    }
+    return false;
+  } finally {
+    try {
+      if (testDoc && typeof testDoc.destroy === 'function') {
+        await testDoc.destroy();
+      }
+    } catch {
+      // 무시
+    }
+  }
+}
+
 async function decryptPdfToParts(file, password, onStatus) {
-  onStatus?.('[v3.1] PDF 비밀번호 확인 및 암호 해제 중...');
+  onStatus?.('[v3.0] PDF 비밀번호 확인 및 암호 해제 중...');
   const arrayBuffer = await file.arrayBuffer();
 
   let pdfDoc;
@@ -55,7 +197,7 @@ async function decryptPdfToParts(file, password, onStatus) {
     if (err?.name === 'PasswordException') {
       throw new Error('PDF 비밀번호가 일치하지 않습니다. 비밀번호를 다시 확인해 주세요.');
     }
-    throw new Error(`PDF 열기 실패: ${err?.message || '파일이 손상되었거나 지원하지 않는 형식입니다.'}`);
+    throw new Error(`PDF 열기 실패: ${err?.message || '지원하지 않는 형식입니다.'}`);
   }
 
   const totalPages = pdfDoc.numPages;
@@ -65,7 +207,7 @@ async function decryptPdfToParts(file, password, onStatus) {
   let renderedImageCount = 0;
 
   for (let pageNum = 1; pageNum <= maxPages; pageNum += 1) {
-    onStatus?.(`[v3.1] 페이지 분석 중 (${pageNum}/${maxPages})...`);
+    onStatus?.(`[v3.0] 페이지 분석 중 (${pageNum}/${maxPages})...`);
     let page;
     let text = '';
 
@@ -79,23 +221,22 @@ async function decryptPdfToParts(file, password, onStatus) {
         .replace(/\n{3,}/g, '\n\n')
         .trim();
 
-      if (text) {
-        pageTexts.push(`[${pageNum}페이지]\n${text}`);
-      }
+      if (text) pageTexts.push(`[${pageNum}페이지]\n${text}`);
     } catch {
-      // 텍스트 추출 실패 시 이미지 변환 대상으로 넘김
+      // 이미지 변환으로 폴백
     }
 
     const isImageHeavy = text.length < 180;
+    const isShortScan = totalPages <= 3 && isImageHeavy;
     const isBodyCompPage =
+      isShortScan ||
       /골격근|체성분|인바디|inbody|selvas|accuniq|체지방률|내장지방|기초대사|비만\s*분석|복부비만/i.test(
         text
       );
 
-    // 체성분 페이지는 막대그래프 옆 작은 수치(예: 36.0) 판독을 위해 2.2배율 고화질로 우선 렌더링
     if (page && (isBodyCompPage || (isImageHeavy && renderedImageCount < 20))) {
       onStatus?.(
-        `[v3.1] ${pageNum}페이지 ${isBodyCompPage ? '체성분 초고화질' : '정밀'} 이미지 변환 중 (${renderedImageCount + 1}장)...`
+        `[v3.0] ${pageNum}페이지 ${isBodyCompPage ? '체성분 초고화질' : '정밀'} 이미지 변환 중 (${renderedImageCount + 1}장)...`
       );
       try {
         const renderScale = isBodyCompPage ? 2.2 : 1.6;
@@ -113,37 +254,30 @@ async function decryptPdfToParts(file, password, onStatus) {
 
         imageParts.push({
           text: isBodyCompPage
-            ? `[첨부 고화질 체성분 결과지: ${pageNum}페이지 - 골격근/지방분석 2번째 표 막대 끝 수치를 정확히 판독]`
+            ? `[첨부 고화질 체성분 결과지: ${pageNum}페이지 - 측정 날짜, 골격근량, 복부지방률(WHR)과 허리둘레(cm) 구분 판독]`
             : `[첨부 이미지: ${pageNum}페이지]`,
         });
-        imageParts.push({
-          inlineData: {
-            mimeType: 'image/jpeg',
-            data: base64,
-          },
-        });
+        imageParts.push({ inlineData: { mimeType: 'image/jpeg', data: base64 } });
         renderedImageCount += 1;
 
         canvas.width = 0;
         canvas.height = 0;
       } catch {
-        // 개별 페이지 이미지 변환 실패 시 텍스트 결과로 계속 진행
+        // 개별 페이지 실패 시 계속 진행
       }
     }
   }
 
   try {
-    if (typeof pdfDoc?.destroy === 'function') {
-      await pdfDoc.destroy();
-    }
+    if (typeof pdfDoc?.destroy === 'function') await pdfDoc.destroy();
   } catch {
-    // 메모리 정리 오류 무시
+    // 무시
   }
 
   const resultParts = [];
   if (pageTexts.length > 0) {
     resultParts.push({
-      text: `[암호 해제된 건강검진 PDF 추출 텍스트 (총 ${maxPages}쪽)]\n\n${pageTexts.join('\n\n')}`,
+      text: `[암호 해제된 PDF 추출 텍스트 (총 ${maxPages}쪽)]\n\n${pageTexts.join('\n\n')}`,
     });
   }
   resultParts.push(...imageParts);
@@ -154,12 +288,9 @@ async function decryptPdfToParts(file, password, onStatus) {
   return resultParts;
 }
 
-// 현재 API 키에서 호출 가능한 최신 Gemini 모델 목록 실시간 조회
 export async function fetchAvailableModels(apiKey) {
   const key = String(apiKey || '').trim();
-  if (!key) {
-    throw new Error('먼저 Gemini API 키를 입력해 주세요.');
-  }
+  if (!key) throw new Error('먼저 Gemini API 키를 입력해 주세요.');
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`;
   const res = await fetch(url);
@@ -182,10 +313,7 @@ export async function fetchAvailableModels(apiKey) {
     })
     .map((m) => {
       const id = String(m.name || '').replace(/^models\//, '');
-      return {
-        id,
-        label: m.displayName ? `${m.displayName} (${id})` : id,
-      };
+      return { id, label: m.displayName ? `${m.displayName} (${id})` : id };
     })
     .sort((a, b) => {
       const score = (id) => {
@@ -204,7 +332,6 @@ export async function fetchAvailableModels(apiKey) {
   if (filtered.length === 0) {
     throw new Error('사용 가능한 Gemini 생성 모델을 찾지 못했습니다.');
   }
-
   return filtered;
 }
 
@@ -242,9 +369,10 @@ function buildExistingContext(existingCheckups = []) {
   for (const c of existingCheckups) {
     for (const m of c.metrics || []) {
       if (m.code && !metricMap.has(m.code)) {
-        // 기존 DB에 근육량이 잘못 매핑된 이력이 AI를 오염시키지 않도록 표준 설명 고정
         if (m.code === 'SKELETAL_MUSCLE') {
           metricMap.set(m.code, 'SKELETAL_MUSCLE: 골격근량 (골격근/지방분석 2번째 표, 신체계측)');
+        } else if (m.code === 'WAIST') {
+          metricMap.set(m.code, 'WAIST: 허리둘레 (cm, 50~140 범위 - 복부지방률 WHR과 구분)');
         } else {
           metricMap.set(m.code, `${m.code}: ${m.name} (${m.category || '기타'})`);
         }
@@ -267,9 +395,7 @@ function toNumberOrNull(val) {
   if (typeof val === 'number' && Number.isFinite(val)) return val;
   if (typeof val === 'string') {
     const cleaned = val.replace(/,/g, '').trim();
-    if (/^-?\d+(\.\d+)?$/.test(cleaned)) {
-      return Number(cleaned);
-    }
+    if (/^-?\d+(\.\d+)?$/.test(cleaned)) return Number(cleaned);
   }
   return null;
 }
@@ -277,9 +403,13 @@ function toNumberOrNull(val) {
 function normalizeCheckupData(raw) {
   const meta = raw?.meta || {};
   const rawDate = String(meta.date || '').trim();
+  const ymdMatch = rawDate.match(/((?:19|20)\d{2})[.\-/](\d{1,2})(?:[.\-/](\d{1,2}))?/);
   const yearMatch = rawDate.match(/(19|20)\d{2}/);
-  const year = Number(meta.year) || (yearMatch ? Number(yearMatch[0]) : new Date().getFullYear());
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : `${year}-01-01`;
+
+  const now = new Date();
+  const year =
+    Number(meta.year) ||
+    (ymdMatch ? Number(ymdMatch[1]) : yearMatch ? Number(yearMatch[0]) : now.getFullYear());
 
   const rawMetrics = Array.isArray(raw?.metrics)
     ? raw.metrics
@@ -303,19 +433,35 @@ function normalizeCheckupData(raw) {
         })
     : [];
 
-  // 후처리 안전장치: 1번째 표 '근육량(연조직, 체중의 60% 초과)'이 골격근량(SKELETAL_MUSCLE)에 들어가는 오류 차단
   const weightItem = rawMetrics.find(
-    (m) =>
-      m.code === 'WEIGHT' ||
-      m.name === '체중' ||
-      m.rawName === '체중'
+    (m) => m.code === 'WEIGHT' || m.name === '체중' || m.rawName === '체중'
   );
   const weightVal = weightItem?.numericValue ?? null;
 
   const metrics = rawMetrics.map((m) => {
-    const isSmmCode = m.code === 'SKELETAL_MUSCLE' || m.code === 'SMM';
+    const codeUpper = m.code.toUpperCase();
     const rawLower = m.rawName.toLowerCase();
     const nameLower = m.name.toLowerCase();
+
+    // 안전장치 1: 복부지방률(WHR, 0.5~2.0)이 허리둘레(WAIST, cm)로 오분류되는 오류 차단
+    const looksLikeWaist =
+      codeUpper === 'WAIST' ||
+      nameLower.includes('허리둘레') ||
+      nameLower.includes('복부둘레') ||
+      rawLower.includes('waist');
+    const looksLikeWhr =
+      nameLower.includes('지방률') ||
+      rawLower.includes('지방률') ||
+      rawLower.includes('ratio') ||
+      rawLower.includes('whr') ||
+      (typeof m.numericValue === 'number' && m.numericValue > 0 && m.numericValue < 30);
+
+    if (looksLikeWaist && looksLikeWhr) {
+      return { ...m, code: 'WHR', name: '복부지방률(WHR)', unit: '' };
+    }
+
+    // 안전장치 2: 1번째 표 근육량(연조직, 체중 60% 초과)이 골격근량에 들어가는 오류 차단
+    const isSmmCode = codeUpper === 'SKELETAL_MUSCLE' || codeUpper === 'SMM';
     const isExactSoftLeanRaw = !rawLower.includes('골격') && rawLower.includes('근육량');
     const exceedsSmmPhysiology =
       weightVal !== null &&
@@ -323,11 +469,7 @@ function normalizeCheckupData(raw) {
       m.numericValue > weightVal * 0.6;
 
     if ((isSmmCode || nameLower.includes('골격근')) && (isExactSoftLeanRaw || exceedsSmmPhysiology)) {
-      return {
-        ...m,
-        code: 'SOFT_LEAN_MASS',
-        name: '근육량(연조직)',
-      };
+      return { ...m, code: 'SOFT_LEAN_MASS', name: '근육량(연조직)' };
     }
 
     if (
@@ -336,11 +478,7 @@ function normalizeCheckupData(raw) {
       !nameLower.includes('부위') &&
       !exceedsSmmPhysiology
     ) {
-      return {
-        ...m,
-        code: 'SKELETAL_MUSCLE',
-        name: '골격근량',
-      };
+      return { ...m, code: 'SKELETAL_MUSCLE', name: '골격근량' };
     }
 
     return m;
@@ -365,16 +503,64 @@ function normalizeCheckupData(raw) {
         })
     : [];
 
+  // AI docType 판정 + 임상 수치 유무 교차 검증으로 종합검진 vs 인바디 자동 분류
+  const hasClinicalMetric = metrics.some(
+    (m) =>
+      CLINICAL_CODES.has(m.code) ||
+      ['혈당', '지질', '간기능', '신장', '혈액', '갑상선', '종양표지자', '요검사', '혈압'].includes(
+        m.category
+      )
+  );
+  const bodyMetricCount = metrics.filter(
+    (m) => BODY_ONLY_CODES.has(m.code) || m.category === '신체계측'
+  ).length;
+  const hasInbodyKey = metrics.some((m) =>
+    ['SKELETAL_MUSCLE', 'BODY_FAT_MASS', 'BODY_FAT_PERCENT', 'VISCERAL_FAT', 'WHR'].includes(
+      m.code
+    )
+  );
+  const aiSaidInbody = String(raw?.docType || '').trim().toLowerCase() === 'inbody';
+  const heuristicInbody =
+    procedures.length === 0 &&
+    !hasClinicalMetric &&
+    metrics.length >= 3 &&
+    hasInbodyKey &&
+    bodyMetricCount / metrics.length >= 0.7;
+
+  const effectiveType =
+    !hasClinicalMetric && procedures.length === 0 && (aiSaidInbody || heuristicInbody)
+      ? 'inbody'
+      : 'checkup';
+
+  let date;
+  if (ymdMatch) {
+    const mm = String(ymdMatch[2]).padStart(2, '0');
+    const dd = String(ymdMatch[3] || '01').padStart(2, '0');
+    date = `${ymdMatch[1]}-${mm}-${dd}`;
+  } else {
+    const fallbackMonth =
+      effectiveType === 'inbody' ? String(now.getMonth() + 1).padStart(2, '0') : '01';
+    const fallbackDay =
+      effectiveType === 'inbody' ? String(now.getDate()).padStart(2, '0') : '01';
+    date = `${year}-${fallbackMonth}-${fallbackDay}`;
+  }
+
   return {
-    id: `checkup_${year}_${date.replace(/-/g, '_')}`,
+    id:
+      effectiveType === 'inbody'
+        ? `inbody_${date.replace(/-/g, '_')}`
+        : `checkup_${year}_${date.replace(/-/g, '_')}`,
+    recordType: effectiveType,
     meta: {
       year,
       date,
-      hospital: String(meta.hospital || '검진기관 미상').trim(),
+      hospital: String(
+        meta.hospital || (effectiveType === 'inbody' ? '인바디 측정' : '검진기관 미상')
+      ).trim(),
       summary: String(meta.summary || '').trim(),
     },
     metrics,
-    procedures,
+    procedures: effectiveType === 'inbody' ? [] : procedures,
   };
 }
 
@@ -397,88 +583,53 @@ function safeParseJson(rawText) {
   }
 }
 
-export async function parseCheckupPdf({
-  file,
-  password = '',
-  apiKey,
-  model = 'gemini-3.5-flash-lite',
-  fallbackModels = [],
-  existingCheckups = [],
-  onStatus,
-}) {
-  if (!apiKey || !apiKey.trim()) {
-    throw new Error('Gemini API 키를 먼저 입력하고 저장해 주세요.');
-  }
-  if (!file) {
-    throw new Error('분석할 건강검진 PDF 파일을 선택해 주세요.');
-  }
+function buildUnifiedPrompt(metricsText, procsText) {
+  return `
+당신은 대한민국 건강검진 결과지 및 인바디(InBody·SELVAS·ACCUNIQ) 체성분 분석지 전문 의료 데이터 구조화 AI입니다.
+첨부된 문서(PDF 또는 사진)의 모든 페이지를 분석해 **문서 종류(docType)를 자동 판별**하고 모든 수치를 누락 없이 아래 JSON 구조로 추출하세요.
 
-  let contentParts = [];
-  if (password && password.trim()) {
-    contentParts = await decryptPdfToParts(file, password, onStatus);
-  } else {
-    onStatus?.('[v3.1] PDF 파일을 읽는 중...');
-    const base64Data = await fileToBase64(file);
-    contentParts = [
-      {
-        inlineData: {
-          mimeType: 'application/pdf',
-          data: base64Data,
-        },
-      },
-    ];
-  }
+[1. 문서 자동 분류 규칙 (docType — 필수)]
+- "inbody": 인바디(InBody), 셀바스(SELVAS), 아큐닉(ACCUNIQ) 등 **체성분 분석표만 단독으로 있는 문서/사진** (혈액·소변·혈압·내시경·영상 검사 없음). 이 경우 상단 측정 날짜("YYYY-MM-DD")를 반드시 정확히 추출하고 procedures는 빈 배열 []로 반환하세요.
+- "checkup": 혈액검사, 소변검사, 혈압, 시력, 내시경, 초음파, X-ray 등이 포함된 일반/종합 건강검진 결과지 (내부에 체성분 페이지가 함께 들어 있어도 종합검진이면 반드시 "checkup").
 
-  const { metricsText, procsText } = buildExistingContext(existingCheckups);
+[2. 체성분/인바디 초정밀 판독 규칙 (혼동 절대 금지)]
+- [1번째 표: 체성분 분석] '근육량'(보통 체중의 65~80%) -> code="SOFT_LEAN_MASS", name="근육량(연조직)". 절대 SKELETAL_MUSCLE로 넣지 마세요.
+- [2번째 표: 골격근·지방분석] '골격근량'(보통 체중의 35~50%, 막대 우측 끝 실측 kg) -> code="SKELETAL_MUSCLE", name="골격근량", unit="kg".
+- '복부지방률(WHR, Waist-Hip Ratio, 보통 0.70~1.20)' -> **절대 WAIST(허리둘레)로 넣지 말고** code="WHR", name="복부지방률(WHR)", unit=""으로 분리!
+- '허리둘레/복부둘레(cm, 보통 55~130cm)' -> 실제 cm 단위 둘레일 때만 code="WAIST", name="허리둘레", unit="cm".
+- 체지방량(kg) -> BODY_FAT_MASS, 체지방률(%) -> BODY_FAT_PERCENT, 내장지방레벨(1~20) -> VISCERAL_FAT, 기초대사량(kcal) -> BMR, 신장(cm) -> HEIGHT, 체중(kg) -> WEIGHT, BMI -> BMI.
 
-  const prompt = `
-당신은 대한민국 건강검진 결과지 전문 의료 데이터 구조화 AI입니다.
-첨부된 건강검진 문서의 **모든 페이지(표, 그래픽 막대차트, 체성분/인바디/SELVAS 결과지 포함)**를 정밀하게 분석하여, 누락되는 검사 항목이 단 하나도 없도록 아래 JSON 구조로 정확히 추출하세요.
-
-[핵심 추출 규칙]
-1. 전수 추출: 신체계측 및 체성분/인바디(신장 HEIGHT, 체중 WEIGHT, 체질량지수 BMI, 허리둘레/복부둘레 WAIST, 골격근량 SKELETAL_MUSCLE, 체지방량 BODY_FAT_MASS, 체지방률 BODY_FAT_PERCENT, 내장지방레벨 VISCERAL_FAT, 기초대사량 BMR, 혈압, 시력, 청력, 안압), 혈액검사(빈혈, 혈당, 당화혈색소, 지질, 간기능, 신장기능, 갑상선, 전해질, 염증수치, 종양표지자, 간염항체 등), 소변검사, 대변검사, 폐기능, 심전도 등 문서에 기재된 **모든 항목**을 빠짐없이 metrics 배열에 넣으세요.
-2. 체성분/인바디(InBody, SELVAS, 아큐닉 등) 페이지 초정밀 판독 (매우 중요 — 혼동 절대 금지):
-   - [1번째 표: 체성분 분석]의 '근육량'(보통 체중의 65~80%, 예: 50~65kg)은 수분이 포함된 전체 연조직 근육량입니다. 절대 SKELETAL_MUSCLE로 넣지 말고 code="SOFT_LEAN_MASS", name="근육량(연조직)", rawName="근육량"으로 별도 분리하세요.
-   - [2번째 표: 골격근/지방분석]의 '골격근량'(보통 체중의 35~50%, 예: 25~45kg) 행에서 상단 % 눈금(70, 80, 100...)이 아니라 **검은색 가로 막대 바로 오른쪽 끝에 굵게 적힌 실측 kg 수치**를 반드시 읽어 code="SKELETAL_MUSCLE", name="골격근량", rawName="골격근량", unit="kg"으로 추출하세요.
-   - [2번째 표: 골격근/지방분석]의 '체지방량'(kg) 막대 끝 수치는 반드시 code="BODY_FAT_MASS", name="체지방량"으로 추출하세요.
-   - [3번째 표: 비만 분석]의 '체지방률'(%) 막대 끝 수치는 반드시 code="BODY_FAT_PERCENT", name="체지방률"로 추출하세요.
-   - [4번째 표: 복부비만 분석]의 '내장지방레벨'(1~20 사이의 숫자 레벨) 막대 끝 수치는 반드시 code="VISCERAL_FAT", name="내장지방레벨"로 추출하세요. (내장지방면적 cm2나 내장지방량 kg과 구분)
-   - [우측 종합평가 표]의 '기초대사량'(kcal)은 반드시 code="BMR", name="기초대사량"으로 추출하세요.
-   - [비만평가/신체계측]의 '복부둘레' 또는 '허리둘레'(cm)는 반드시 code="WAIST", name="허리둘레"로 추출하세요.
-3. 영상·내시경 추출: 위내시경, 대장내시경, 상복부·갑상선·경동맥·전립선 초음파, 흉부 X-ray, 저선량 흉부 CT, 뇌 MRI/MRA, 골밀도 등 서술형 소견이 있는 검사는 모두 procedures 배열에 넣으세요.
-4. 기존 항목 코드 재사용 (매우 중요):
-   아래 기존 DB 항목과 동일한 검사라면 병원 표기명이 달라도 반드시 기존 code와 표준 name을 그대로 사용하세요. 목록에 없는 새 항목만 일관된 영문 대문자 스네이크 케이스(예: HBA1C, VITAMIN_D, TUMOR_CEA)로 새 code를 만드세요.
-   - 기존 수치 항목(metrics):
+[3. 전수 추출 및 기존 코드 재사용]
+- 종합검진인 경우 신체계측, 혈압, 혈액(빈혈·혈당·당화혈색소·지질·간·신장·갑상선·종양표지자 등), 소변, 폐기능, 심전도 등 모든 수치를 metrics에 넣고, 내시경·초음파·X-ray·CT·MRI 등 영상 소견은 procedures에 넣으세요.
+- 기존 DB 항목과 동일한 검사라면 반드시 아래 기존 code와 표준 name을 그대로 사용하세요.
+  - 기존 수치 항목(metrics):
 ${metricsText}
-   - 기존 영상·내시경(procedures):
+  - 기존 영상·내시경(procedures):
 ${procsText}
-5. 수치/문자 분리:
-   - displayValue: 문서에 적힌 결과 원문 문자열 (예: "96", "36.0", "음성(-)", "1.0/1.2", "정상")
-   - numericValue: 순수 숫자로 그래프를 그릴 수 있으면 숫자(예: 96, 36.0), 숫자 변환이 불가하면 null
-6. 판정 상태(status): 반드시 "정상", "주의", "경계", "추적관찰", "이상", "질환의심" 중 가장 적합한 값으로 표기하세요. 단, 근육량(연조직), 골격근량, 제지방량, 기초대사량, HDL 콜레스테롤, 신사구체여과율(eGFR)처럼 높을수록 건강한 지표가 표준 상한치를 초과한 경우는 반드시 "정상"으로 표기하세요.
-7. 차기 검진 주기(intervalYears, nextDueYear):
-   - 의사 권고 소견에 특정 주기(예: "1년 후 추적", "3년 뒤 대장내시경")가 명시되어 있으면 그 값을 최우선 반영하세요.
-   - 명시가 없으면 기본 권장 주기를 적용하세요: 위내시경(2년), 대장내시경(용종 절제 시 3년, 미발견 시 5년), 상복부초음파(1년), 저선량 흉부 CT(2년), 기타(1년).
-   - nextDueYear = meta.year + intervalYears.
+
+[4. 판정 및 주기 규칙]
+- status: "정상", "주의", "경계", "추적관찰", "이상", "질환의심" 중 선택. 단, 근육량(연조직)·골격근량·제지방량·기초대사량·HDL·eGFR의 상한 초과는 반드시 "정상" 표기.
+- 차기 검진 주기: 의사 권고 최우선, 없으면 위내시경(2년), 대장내시경(용종 3년/미발견 5년), 상복부초음파(1년), 저선량 흉부 CT(2년), 기타(1년).
 
 [반환 JSON 형식 (마크다운 코드블록 없이 순수 JSON만 반환)]
 {
+  "docType": "checkup",
   "meta": {
     "year": 2026,
     "date": "YYYY-MM-DD",
-    "hospital": "병원명",
-    "summary": "종합 판정 및 의사 주요 권고사항 요약"
+    "hospital": "병원명 또는 인바디 측정처",
+    "summary": "종합 판정 및 주요 요약"
   },
   "metrics": [
     {
-      "category": "카테고리(신체계측/혈당/지질/간기능/신장/혈액/갑상선/종양표지자/요검사/안과/청력 등)",
+      "category": "카테고리(신체계측/혈압/혈당/지질/간기능/신장/혈액/갑상선/종양표지자/요검사/기타)",
       "code": "영문_표준_코드",
       "name": "표준 항목명",
       "rawName": "문서 원문 항목명",
-      "displayValue": "원문 결과값 문자열",
+      "displayValue": "원문 결과값",
       "numericValue": 36.0,
-      "unit": "단위(없으면 빈 문자열)",
-      "refText": "정상 참고치 원문(예: 70~99)",
+      "unit": "단위",
+      "refText": "정상 참고치",
       "refMin": 70,
       "refMax": 99,
       "status": "정상"
@@ -490,7 +641,7 @@ ${procsText}
       "code": "영문_표준_코드",
       "name": "검사명",
       "finding": "검사 소견 요약",
-      "recommendation": "의사 권고 사항(없으면 빈 문자열)",
+      "recommendation": "의사 권고 사항",
       "status": "정상",
       "intervalYears": 2,
       "nextDueYear": 2028
@@ -498,9 +649,17 @@ ${procsText}
   ]
 }
 `;
+}
 
+async function runGeminiJsonWithFallback({
+  apiKey,
+  model,
+  fallbackModels = [],
+  parts,
+  onStatus,
+  startStatus,
+}) {
   const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
-
   const candidateModels = Array.from(
     new Set([model, ...fallbackModels].map((m) => String(m || '').trim()).filter(Boolean))
   ).slice(0, 6);
@@ -514,21 +673,16 @@ ${procsText}
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
         if (mIdx === 0 && attempt === 0) {
-          onStatus?.(`[v3.1] ${activeModel} 모델로 전체 항목(골격근량 정밀 판독) 분석 중...`);
+          onStatus?.(startStatus || `[v3.0] ${activeModel} 모델로 자동 분류·분석 중...`);
         } else if (mIdx > 0 && attempt === 0) {
-          onStatus?.(`[v3.1] 서버 혼잡으로 대체 모델(${activeModel})로 자동 전환 중...`);
+          onStatus?.(`[v3.0] 서버 혼잡으로 대체 모델(${activeModel})로 자동 전환 중...`);
         } else {
-          onStatus?.(`[v3.1] ${activeModel} 재시도 중 (${attempt}/${maxRetries})...`);
+          onStatus?.(`[v3.0] ${activeModel} 재시도 중 (${attempt}/${maxRetries})...`);
         }
 
         const response = await ai.models.generateContent({
           model: activeModel,
-          contents: [
-            {
-              role: 'user',
-              parts: [...contentParts, { text: prompt }],
-            },
-          ],
+          contents: [{ role: 'user', parts }],
           config: {
             responseMimeType: 'application/json',
             temperature: 0.1,
@@ -536,15 +690,9 @@ ${procsText}
         });
 
         const rawText = typeof response.text === 'function' ? response.text() : response.text;
-        if (!rawText) {
-          throw new Error('AI 응답이 비어 있습니다. PDF 파일 상태를 확인해 주세요.');
-        }
+        if (!rawText) throw new Error('AI 응답이 비어 있습니다. 잠시 후 다시 시도해 주세요.');
 
-        const parsed = safeParseJson(rawText);
-        return {
-          checkup: normalizeCheckupData(parsed),
-          usedModel: activeModel,
-        };
+        return { parsed: safeParseJson(rawText), usedModel: activeModel };
       } catch (err) {
         lastError = err;
 
@@ -560,7 +708,7 @@ ${procsText}
         if (isRetryableError(err) && attempt < maxRetries) {
           const waitMs = RETRY_DELAYS_MS[attempt] || 6000;
           onStatus?.(
-            `[v3.1] ${activeModel} 서버 혼잡(503/429) 감지 · ${waitMs / 1000}초 후 자동 재시도 (${attempt + 1}/${maxRetries})...`
+            `[v3.0] ${activeModel} 서버 혼잡(503/429) · ${waitMs / 1000}초 후 자동 재시도 (${attempt + 1}/${maxRetries})...`
           );
           await sleep(waitMs);
           continue;
@@ -575,5 +723,159 @@ ${procsText}
     }
   }
 
-  throw lastError || new Error('PDF 분석에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+  throw lastError || new Error('AI 요청 처리에 실패했습니다.');
+}
+
+export async function parseCheckupPdf({
+  file,
+  files = [],
+  password = '',
+  apiKey,
+  model = 'gemini-3.5-flash-lite',
+  fallbackModels = [],
+  existingCheckups = [],
+  onStatus,
+}) {
+  if (!apiKey || !apiKey.trim()) {
+    throw new Error('Gemini API 키를 먼저 입력하고 저장해 주세요.');
+  }
+
+  const fileList = Array.isArray(files) && files.length > 0 ? files : file ? [file] : [];
+  if (fileList.length === 0) {
+    throw new Error('분석할 PDF 또는 사진 파일을 먼저 선택해 주세요.');
+  }
+
+  const firstFile = fileList[0];
+  let contentParts = [];
+
+  if (isPdfFile(firstFile)) {
+    onStatus?.('[자동분석] PDF 암호 설정 여부 확인 중...');
+    const encrypted = await checkPdfEncrypted(firstFile);
+
+    if (encrypted) {
+      if (!password || !password.trim()) {
+        throw new Error(
+          '암호가 걸린 PDF입니다. 비밀번호(예: 생년월일 6자리)를 입력한 뒤 다시 시도해 주세요.'
+        );
+      }
+      contentParts = await decryptPdfToParts(firstFile, password, onStatus);
+    } else {
+      onStatus?.('[자동분석] 암호 없는 PDF 확인 · 원본 고속 분석 중...');
+      const base64Data = await fileToBase64(firstFile);
+      contentParts = [{ inlineData: { mimeType: 'application/pdf', data: base64Data } }];
+    }
+  } else {
+    const imageFiles = fileList.slice(0, 10);
+    for (let i = 0; i < imageFiles.length; i += 1) {
+      onStatus?.(`[자동분석] 사진 고화질 변환 중 (${i + 1}/${imageFiles.length})...`);
+      const parts = await convertImageFileToPart(imageFiles[i], i, imageFiles.length);
+      contentParts.push(...parts);
+    }
+  }
+
+  const { metricsText, procsText } = buildExistingContext(existingCheckups);
+  const prompt = buildUnifiedPrompt(metricsText, procsText);
+
+  const { parsed, usedModel } = await runGeminiJsonWithFallback({
+    apiKey,
+    model,
+    fallbackModels,
+    parts: [...contentParts, { text: prompt }],
+    onStatus,
+    startStatus: `[자동분석] ${model} 모델로 문서 자동 분류 및 수치 추출 중...`,
+  });
+
+  return {
+    checkup: normalizeCheckupData(parsed),
+    usedModel,
+  };
+}
+
+export async function generateAiHealthCoaching({
+  checkups = [],
+  activeProfile = {},
+  apiKey,
+  model = 'gemini-3.5-flash-lite',
+  fallbackModels = [],
+  onStatus,
+}) {
+  if (!apiKey || !apiKey.trim()) {
+    throw new Error('먼저 [PDF추가] 탭에서 Gemini API 키를 입력하고 저장해 주세요.');
+  }
+  if (!Array.isArray(checkups) || checkups.length === 0) {
+    throw new Error('분석할 건강검진 기록이 없습니다.');
+  }
+
+  const sorted = [...checkups]
+    .sort((a, b) => (a.meta?.year || 0) - (b.meta?.year || 0))
+    .slice(-6);
+
+  const compactRecords = sorted.map((c) => ({
+    year: c.meta?.year,
+    date: c.meta?.date,
+    hospital: c.meta?.hospital,
+    summary: c.meta?.summary || '',
+    metrics: (c.metrics || []).map((m) => ({
+      name: m.name,
+      value: `${m.displayValue}${m.unit ? ` ${m.unit}` : ''}`,
+      ref: m.refText || '',
+      status: m.status || '정상',
+    })),
+    procedures: (c.procedures || []).map((p) => ({
+      name: p.name,
+      status: p.status || '정상',
+      finding: p.finding || '',
+      recommendation: p.recommendation || '',
+    })),
+  }));
+
+  const currentYear = new Date().getFullYear();
+  const age = activeProfile?.birthYear ? currentYear - Number(activeProfile.birthYear) : '미입력';
+  const genderText = activeProfile?.gender === 'female' ? '여성' : '남성';
+
+  const coachingPrompt = `
+당신은 대한민국 가정의학과 전문의 수준의 건강검진 다개년 추세 분석 코치입니다.
+아래 사용자의 다개년 건강검진 기록(만 ${age}세, ${genderText})을 객관적 데이터 중심으로 분석하여 JSON 코칭 리포트를 작성하세요.
+
+[분석 원칙]
+1. 실제 수치 변화(예: "2024년 118 → 2026년 134 mg/dL")를 구체적으로 인용하세요.
+2. 근육량·골격근량·기초대사량·HDL·eGFR의 상한 초과는 긍정 요소로 해석하세요.
+3. 골격근량이 표준 이상이고 허리둘레·내장지방이 정상이라면 BMI 경미 초과는 근육형 체형으로 균형 있게 해석하세요.
+
+[사용자 다개년 건강검진 데이터]
+${JSON.stringify(compactRecords)}
+
+[반환 JSON 형식 (마크다운 코드블록 없이 순수 JSON만 반환)]
+{
+  "overallSummary": "최근 검진 흐름 전체를 2~3문장으로 요약",
+  "worseningTrends": [
+    { "name": "주의·악화 추세 지표명", "change": "구체적 수치 변화", "advice": "관리 포인트 1문장" }
+  ],
+  "improvingTrends": [
+    { "name": "개선·우수 지표명", "change": "구체적 수치 변화", "advice": "유지 포인트 1문장" }
+  ],
+  "doctorQuestions": ["의사에게 물어볼 질문 1", "질문 2", "질문 3"],
+  "lifestyleTips": ["실천 행동 팁 1", "행동 팁 2", "행동 팁 3"]
+}
+`;
+
+  const { parsed, usedModel } = await runGeminiJsonWithFallback({
+    apiKey,
+    model,
+    fallbackModels,
+    parts: [{ text: coachingPrompt }],
+    onStatus,
+    startStatus: `${model} 모델로 ${sorted.length}개년 변화 추세 코칭 생성 중...`,
+  });
+
+  return {
+    generatedAt: new Date().toISOString().slice(0, 10),
+    analyzedYears: sorted.map((c) => c.meta?.year).filter(Boolean),
+    usedModel,
+    overallSummary: String(parsed?.overallSummary || '').trim(),
+    worseningTrends: Array.isArray(parsed?.worseningTrends) ? parsed.worseningTrends : [],
+    improvingTrends: Array.isArray(parsed?.improvingTrends) ? parsed.improvingTrends : [],
+    doctorQuestions: Array.isArray(parsed?.doctorQuestions) ? parsed.doctorQuestions : [],
+    lifestyleTips: Array.isArray(parsed?.lifestyleTips) ? parsed.lifestyleTips : [],
+  };
 }

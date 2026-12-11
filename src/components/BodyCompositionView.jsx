@@ -13,11 +13,21 @@ import {
   LineChart,
   Sparkles,
   AlertCircle,
+  Ruler,
+  Flame,
 } from 'lucide-react';
 import { db } from '../db/database';
 import MetricInfoModal from './MetricInfoModal';
 
-// 체성분·신체계측 9대 표준 지표 (유사 항목명 충돌 방지를 위한 1순위 priorityMatch 적용)
+function extractNumeric(m) {
+  if (!m) return null;
+  if (typeof m.numericValue === 'number' && Number.isFinite(m.numericValue)) {
+    return m.numericValue;
+  }
+  const cleaned = String(m.displayValue || '').replace(/,/g, '').match(/-?\d+(\.\d+)?/);
+  return cleaned ? Number(cleaned[0]) : null;
+}
+
 const BODY_SPECS = [
   {
     code: 'HEIGHT',
@@ -63,7 +73,6 @@ const BODY_SPECS = [
     name: '골격근량',
     unit: 'kg',
     placeholder: '36.0',
-    // 일반 '근육량(60.0kg)' 오매칭을 원천 차단하고 오직 '골격근량'만 허용
     priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || '').trim().toLowerCase();
@@ -149,6 +158,10 @@ const BODY_SPECS = [
     priorityMatch: (m) => {
       const code = String(m.code || '').toUpperCase();
       const name = String(m.name || m.rawName || '').trim().toLowerCase();
+      // 복부지방률(WHR, 0.7~1.2) 오매칭 원천 차단
+      if (code === 'WHR' || name.includes('지방률') || name.includes('ratio')) return false;
+      const waistNum = extractNumeric(m);
+      if (waistNum !== null && waistNum < 30) return false;
       return (
         code === 'WAIST' ||
         name.includes('허리둘레') ||
@@ -210,18 +223,10 @@ const CHART_METRICS = [
   { code: 'BODY_FAT_PERCENT', label: '체지방률(%)', color: '#d97706' },
   { code: 'BMI', label: 'BMI', color: '#7c3aed' },
   { code: 'WAIST', label: '허리둘레(cm)', color: '#0891b2' },
+  { code: 'BMR', label: '기초대사량(kcal)', color: '#ea580c' },
+  { code: 'HEIGHT', label: '신장(cm)', color: '#475569' },
 ];
 
-function extractNumeric(m) {
-  if (!m) return null;
-  if (typeof m.numericValue === 'number' && Number.isFinite(m.numericValue)) {
-    return m.numericValue;
-  }
-  const cleaned = String(m.displayValue || '').replace(/,/g, '').match(/-?\d+(\.\d+)?/);
-  return cleaned ? Number(cleaned[0]) : null;
-}
-
-// 인바디 스타일 구간 막대(표준이하 / 표준 / 표준이상) 컴포넌트
 function InBodyGaugeBar({
   label,
   value,
@@ -309,9 +314,9 @@ function InBodyGaugeBar({
   );
 }
 
-export default function BodyCompositionView({ checkups }) {
+export default function BodyCompositionView({ checkups = [], activeProfile, onDataChanged }) {
   const savedProfileRow = useLiveQuery(() => db.settings.get('userProfile'), []);
-  const gender = savedProfileRow?.value?.gender || 'male';
+  const gender = activeProfile?.gender || savedProfileRow?.value?.gender || 'male';
 
   const [selectedCheckupId, setSelectedCheckupId] = useState(null);
   const [chartCode, setChartCode] = useState('WEIGHT');
@@ -323,12 +328,34 @@ export default function BodyCompositionView({ checkups }) {
   const timeline = useMemo(() => {
     if (!checkups || checkups.length === 0) return [];
     const sorted = [...checkups].sort((a, b) => {
-      const yDiff = (a.meta?.year || 0) - (b.meta?.year || 0);
-      if (yDiff !== 0) return yDiff;
-      return String(a.meta?.date || '').localeCompare(String(b.meta?.date || ''));
+      const dateA = String(a.meta?.date || `${a.meta?.year || 0}-01-01`);
+      const dateB = String(b.meta?.date || `${b.meta?.year || 0}-01-01`);
+      const cmp = dateA.localeCompare(dateB);
+      if (cmp !== 0) return cmp;
+      return (a.meta?.year || 0) - (b.meta?.year || 0);
     });
 
+    const inbodyYmCount = {};
+    for (const c of sorted) {
+      if (c.recordType === 'inbody') {
+        const ym = String(c.meta?.date || `${c.meta?.year}-01`).slice(0, 7);
+        inbodyYmCount[ym] = (inbodyYmCount[ym] || 0) + 1;
+      }
+    }
+
     return sorted.map((c) => {
+      const isInbody = c.recordType === 'inbody';
+      const dateStr = String(c.meta?.date || `${c.meta?.year}-01-01`);
+      const ym = dateStr.slice(0, 7);
+
+      let periodLabel;
+      if (isInbody) {
+        periodLabel =
+          inbodyYmCount[ym] > 1 ? dateStr.replace(/-/g, '.') : ym.replace('-', '.');
+      } else {
+        periodLabel = `${c.meta?.year}년`;
+      }
+
       const values = {};
       const rawItems = {};
       for (const spec of BODY_SPECS) {
@@ -351,9 +378,11 @@ export default function BodyCompositionView({ checkups }) {
       return {
         checkup: c,
         id: c.id,
+        isInbody,
+        periodLabel,
         year: c.meta?.year,
-        date: c.meta?.date || `${c.meta?.year}`,
-        hospital: c.meta?.hospital || '검진기관 미상',
+        date: dateStr,
+        hospital: c.meta?.hospital || (isInbody ? '인바디 측정' : '검진기관 미상'),
         values,
         rawItems,
       };
@@ -381,7 +410,7 @@ export default function BodyCompositionView({ checkups }) {
         <Scale className="w-9 h-9 text-slate-300 mx-auto" />
         <p className="text-sm font-bold text-slate-700">저장된 체성분·신체계측 기록이 없습니다.</p>
         <p className="text-xs text-slate-500">
-          건강검진 PDF를 추가하거나 백업 JSON을 불러오면 인바디 스타일로 분석해 드립니다.
+          하단 <strong>[PDF추가]</strong>에서 종합검진 또는 인바디 전용 PDF·사진을 분석하면 자동 표시됩니다.
         </p>
       </div>
     );
@@ -473,8 +502,9 @@ export default function BodyCompositionView({ checkups }) {
     }
 
     await db.checkups.update(activeEntry.id, { metrics: nextMetrics });
+    await onDataChanged?.();
     setShowEditModal(false);
-    setSaveNotice(`${activeEntry.year}년 체성분 데이터가 저장되었습니다.`);
+    setSaveNotice(`${activeEntry.periodLabel} 체성분 데이터가 저장되었습니다.`);
     setTimeout(() => setSaveNotice(''), 3000);
   };
 
@@ -482,14 +512,14 @@ export default function BodyCompositionView({ checkups }) {
   const chartPoints = timeline
     .map((t) => ({
       id: t.id,
-      year: t.year,
+      label: t.periodLabel,
       val: t.values[chartCode],
     }))
     .filter((p) => p.val !== null && Number.isFinite(p.val));
 
   const svgW = 480;
   const svgH = 200;
-  const padL = 42;
+  const padL = 44;
   const padR = 24;
   const padT = 26;
   const padB = 30;
@@ -523,9 +553,14 @@ export default function BodyCompositionView({ checkups }) {
     activeEntry.values.BODY_FAT_MASS === null &&
     activeEntry.values.BODY_FAT_PERCENT === null;
 
+  const pbfStdMin = gender === 'female' ? 18 : 10;
+  const pbfStdMax = gender === 'female' ? 28 : 20;
+  const waistStdMin = gender === 'female' ? 62 : 70;
+  const waistStdMax = gender === 'female' ? 84.9 : 89.9;
+
   return (
     <div className="space-y-4">
-      {/* 1. 상단 연도 선택 & 인바디 수치 입력 버튼 */}
+      {/* 1. 상단 기간 선택 & 월별 전환 / 수치 입력 버튼 */}
       <section className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div>
@@ -533,20 +568,37 @@ export default function BodyCompositionView({ checkups }) {
               <Activity className="w-5 h-5 text-blue-600" /> 체성분 · 인바디 분석
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              기준: {activeEntry.year}년 ({activeEntry.hospital}) ·{' '}
+              기준: <strong>{activeEntry.periodLabel}</strong> ({activeEntry.hospital}) ·{' '}
               {gender === 'female' ? '여성' : '남성'} 표준 적용
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={openEditModal}
-            className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0"
-          >
-            <Edit3 className="w-3.5 h-3.5" /> {activeEntry.year}년 인바디 입력·수정
-          </button>
+          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+            
+            <button
+              type="button"
+              onClick={openEditModal}
+              className="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0"
+            >
+              <Edit3 className="w-3.5 h-3.5" /> {activeEntry.periodLabel} 수치 입력·수정
+            </button>
+          </div>
         </div>
 
+        {/* 신장 · 기초대사량 즉시 확인 배지 */}
+        <div className="flex flex-wrap gap-2 text-xs">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold">
+            <Ruler className="w-3.5 h-3.5 text-slate-500" />
+            신장: <span>{activeEntry.values.HEIGHT ?? latestHeight} cm</span>
+          </div>
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50 text-orange-800 font-bold">
+            <Flame className="w-3.5 h-3.5 text-orange-500" />
+            기초대사량:{' '}
+            <span>{activeEntry.values.BMR !== null ? `${activeEntry.values.BMR} kcal` : '-'}</span>
+          </div>
+        </div>
+
+        {/* 기간 선택 칩 */}
         <div className="flex flex-wrap gap-1.5">
           {[...timeline].reverse().map((t) => {
             const isSelected = t.id === activeEntry.id;
@@ -555,13 +607,26 @@ export default function BodyCompositionView({ checkups }) {
                 key={t.id}
                 type="button"
                 onClick={() => setSelectedCheckupId(t.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1 ${
                   isSelected
-                    ? 'bg-slate-900 text-white border-slate-900'
+                    ? t.isInbody
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-slate-900 text-white border-slate-900'
+                    : t.isInbody
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                     : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
-                {t.year}년
+                <span>{t.periodLabel}</span>
+                {t.isInbody && (
+                  <span
+                    className={`text-[9px] px-1 rounded ${
+                      isSelected ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    인바디
+                  </span>
+                )}
               </button>
             );
           })}
@@ -573,15 +638,15 @@ export default function BodyCompositionView({ checkups }) {
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
             <span>
-              {activeEntry.year}년 기록에 골격근량·체지방 데이터가 없습니다. 해당 연도 PDF를{' '}
-              <strong>[PDF추가]에서 재분석</strong>하거나 우측 상단{' '}
-              <strong>[인바디 입력·수정]</strong>으로 바로 보완할 수 있습니다.
+              {activeEntry.periodLabel} 기록에 골격근량·체지방 데이터가 없습니다.{' '}
+              <strong>[PDF추가]에서 인바디 PDF·사진을 추가</strong>하거나 우측 상단{' '}
+              <strong>[수치 입력·수정]</strong>으로 바로 보완할 수 있습니다.
             </span>
           </div>
         )}
       </section>
 
-      {/* 2. 핵심 4대 지표 카드 */}
+      {/* 2. 핵심 4대 체성분 카드 */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         {heroSpecs.map((code) => {
           const spec = BODY_SPECS.find((s) => s.code === code);
@@ -639,7 +704,7 @@ export default function BodyCompositionView({ checkups }) {
                     ) : (
                       <Minus className="w-3 h-3" />
                     )}
-                    {prevEntry.year}년 대비 {delta > 0 ? `+${delta}` : delta}
+                    {prevEntry.periodLabel} 대비 {delta > 0 ? `+${delta}` : delta}
                   </span>
                 ) : (
                   <span className="text-slate-400 font-normal">비교 기록 없음</span>
@@ -650,11 +715,12 @@ export default function BodyCompositionView({ checkups }) {
         })}
       </div>
 
-      {/* 3. 인바디 스타일 근육·지방·비만 막대 그래프 */}
+      {/* 3. 인바디 스타일 표준 구간 막대 그래프 */}
       <section className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-            <Scale className="w-4 h-4 text-blue-600" /> 인바디(InBody) 표준 구간 분석 ({activeEntry.year}년)
+            <Scale className="w-4 h-4 text-blue-600" /> 인바디(InBody) 표준 구간 분석 (
+            {activeEntry.periodLabel})
           </h3>
           <span className="text-[11px] text-slate-400">신장 {latestHeight}cm 기준</span>
         </div>
@@ -751,8 +817,8 @@ export default function BodyCompositionView({ checkups }) {
               value={activeEntry.values.BODY_FAT_PERCENT}
               unit="%"
               minScale={5}
-              stdMin={gender === 'female' ? 18 : 10}
-              stdMax={gender === 'female' ? 28 : 20}
+              stdMin={pbfStdMin}
+              stdMax={pbfStdMax}
               maxScale={42}
               isHigherBetter={false}
               onInfo={() =>
@@ -770,8 +836,8 @@ export default function BodyCompositionView({ checkups }) {
               value={activeEntry.values.WAIST}
               unit="cm"
               minScale={55}
-              stdMin={gender === 'female' ? 62 : 70}
-              stdMax={gender === 'female' ? 84.9 : 89.9}
+              stdMin={waistStdMin}
+              stdMax={waistStdMax}
               maxScale={115}
               isHigherBetter={false}
               onInfo={() =>
@@ -807,11 +873,11 @@ export default function BodyCompositionView({ checkups }) {
         </div>
       </section>
 
-      {/* 4. 연도별 체성분 변화 추이 그래프 */}
+      {/* 4. 기간별(연·월) 체성분 변화 추이 그래프 */}
       <section className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-            <LineChart className="w-4 h-4 text-blue-600" /> 연도별 체성분 변화 추이
+            <LineChart className="w-4 h-4 text-blue-600" /> 체성분 변화 추이 (연·월 통합)
           </h3>
           <div className="flex flex-wrap gap-1">
             {CHART_METRICS.map((cm) => (
@@ -894,11 +960,11 @@ export default function BodyCompositionView({ checkups }) {
                     x={cx}
                     y={svgH - 8}
                     textAnchor="middle"
-                    fontSize="11"
+                    fontSize="10"
                     fontWeight="600"
                     fill="#64748b"
                   >
-                    {pt.year}년
+                    {pt.label}
                   </text>
                 </g>
               );
@@ -906,16 +972,16 @@ export default function BodyCompositionView({ checkups }) {
           </svg>
         ) : (
           <div className="bg-slate-50 rounded-xl p-5 text-center text-xs text-slate-400">
-            선택한 <strong>{activeChartMeta.label}</strong> 기록이 아직 없습니다. 해당 연도 PDF를 재분석하거나 상단 [인바디 입력·수정]에서 추가해 보세요.
+            선택한 <strong>{activeChartMeta.label}</strong> 기록이 아직 없습니다.
           </div>
         )}
       </section>
 
-      {/* 5. 한눈에 보는 연도별 체성분 변화량 표 */}
+      {/* 5. 체성분 변화량 한눈에 보기 표 */}
       <section className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
         <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
           <h3 className="text-xs font-extrabold text-slate-800">
-            연도별 체성분 변화량 한눈에 보기 ({timeline.length}개년)
+            체성분 변화량 한눈에 보기 (총 {timeline.length}건)
           </h3>
           <span className="text-[10px] text-slate-400">항목명 클릭 시 설명</span>
         </div>
@@ -930,11 +996,15 @@ export default function BodyCompositionView({ checkups }) {
                 {timeline.map((t, idx) => (
                   <th
                     key={t.id}
-                    className={`text-right px-2.5 py-2.5 min-w-[60px] whitespace-nowrap ${
-                      idx === timeline.length - 1 ? 'text-blue-700 bg-blue-50/40' : ''
+                    className={`text-right px-2.5 py-2.5 min-w-[64px] whitespace-nowrap ${
+                      idx === timeline.length - 1
+                        ? 'text-blue-700 bg-blue-50/40'
+                        : t.isInbody
+                        ? 'text-emerald-700 bg-emerald-50/30'
+                        : ''
                     }`}
                   >
-                    {t.year}년
+                    {t.periodLabel}
                   </th>
                 ))}
                 <th className="text-right px-3 py-2.5 min-w-[74px] whitespace-nowrap border-l border-slate-200">
@@ -945,7 +1015,7 @@ export default function BodyCompositionView({ checkups }) {
             <tbody className="divide-y divide-slate-100">
               {BODY_SPECS.map((spec) => {
                 const nums = timeline
-                  .map((t) => ({ year: t.year, val: t.values[spec.code] }))
+                  .map((t) => ({ label: t.periodLabel, val: t.values[spec.code] }))
                   .filter((p) => p.val !== null);
                 const spanDelta =
                   nums.length >= 2
@@ -1039,7 +1109,7 @@ export default function BodyCompositionView({ checkups }) {
             <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  {activeEntry.year}년 체성분 · 인바디 수치 입력
+                  {activeEntry.periodLabel} 체성분 · 인바디 수치 입력
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   비어 있는 항목만 입력하거나 기존 수치를 보완할 수 있습니다.
